@@ -260,6 +260,37 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   gap: 0.5rem;
 }
 
+.topbar-controls,
+.auth-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.auth-status {
+  color: var(--text-subtle);
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+
+@media (max-width: 480px) {
+  .topbar-controls,
+  .auth-controls,
+  .topbar-actions {
+    gap: 0.25rem;
+  }
+
+  .auth-status {
+    display: none;
+  }
+
+  #auth-button {
+    min-height: 36px;
+    padding: 0.25rem 0.45rem;
+    font-size: 0.75rem;
+  }
+}
+
 .main-content {
   flex: 1;
   width: 100%;

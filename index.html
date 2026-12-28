@@ -4,8 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#0f766e">
-  <meta name="description" content="WealthNote 個人資產與財務管理系統 — 免費、無廣告、隱私優先，資料僅存於本機瀏覽器。">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self';">
+  <meta name="description" content="WealthNote 個人資產與財務管理系統 — 免費、無廣告；未登入時資料存於本機，登入後同步至個人 Firebase 帳戶。">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://www.gstatic.com; style-src 'self'; img-src 'self' data:; connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://www.googleapis.com; frame-src 'self' https://my-finance-97a5d.firebaseapp.com https://accounts.google.com; object-src 'none'; base-uri 'none'; form-action 'self';">
   <title>WealthNote｜個人資產與財務管理系統</title>
   <link rel="stylesheet" href="style.css">
 </head>
@@ -51,7 +51,7 @@
       </nav>
 
       <div class="sidebar-footer">
-        <p class="privacy-badge">本機儲存 · 無廣告 · 不上傳</p>
+        <p id="sidebar-storage-status" class="privacy-badge">未登入資料僅存本機</p>
       </div>
     </aside>
 
@@ -62,13 +62,19 @@
           <h1 id="page-title" class="page-title">首頁總覽</h1>
           <span id="demo-badge" class="demo-badge hidden">示範資料</span>
         </div>
-        <div class="topbar-actions" id="topbar-actions"></div>
+        <div class="topbar-controls">
+          <div class="auth-controls">
+            <span id="auth-status" class="auth-status" role="status">本機模式</span>
+            <button type="button" id="auth-button" class="btn btn-sm">Google 登入同步</button>
+          </div>
+          <div class="topbar-actions" id="topbar-actions"></div>
+        </div>
       </header>
 
       <main id="main-content" class="main-content" tabindex="-1"></main>
 
       <footer class="site-footer">
-        <p><strong>隱私與防詐騙提醒：</strong>本站為純靜態個人工具，所有資料僅儲存於您的瀏覽器本機（localStorage），不會上傳至任何伺服器、無廣告與追蹤程式。本站不提供下單、轉帳、金流或投資建議，也不會索取銀行／券商密碼或主動聯繫要求匯款。</p>
+        <p><strong>隱私與防詐騙提醒：</strong><span id="privacy-storage-status">未登入時，資料僅儲存於此瀏覽器；登入後，資料會同步至您的 Firebase 帳戶。</span>本站無廣告與追蹤程式，不提供下單、轉帳、金流或投資建議，也不會索取銀行／券商密碼或主動聯繫要求匯款。</p>
       </footer>
     </div>
   </div>
@@ -144,6 +150,6 @@
   <!-- Toast 通知 -->
   <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
 
-  <script src="app.js"></script>
+  <script type="module" src="firebase-init.js"></script>
 </body>
 </html>

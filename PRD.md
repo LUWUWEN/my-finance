@@ -1,19 +1,38 @@
 # 個人資產與財務管理系統 PRD
 
-Dec 10, 2026 · @Weichi
+Dec 28, 2026 · @Weichi
 
 ## 產品概述
 
-本產品是一個免費、無廣告、以隱私為優先的個人資產管理 Web App：以「記帳」為入口，以「資產配置」與「投資績效」為核心，前端部署於 GitHub Pages，資料存放於 Firebase（Authentication + Cloud Firestore），每位使用者只能存取自己的資料。
+本文件描述個人資產與財務管理系統的產品目標及目前實作狀況。產品目標為免費、無廣告、以隱私為優先的個人理財 Web App，以記帳為入口，並以資產配置與投資績效為核心。目前程式使用 Firebase Authentication（Google 登入）與 Cloud Firestore；未登入時資料只存在瀏覽器，登入後使用者資料存於自己的 Firestore 路徑，並保留 localStorage 快取。正式雲端規則與網站部署狀態仍須以 Firebase Console、GitHub Actions 執行結果確認。
 
 | 項目 | 內容 |
 | --- | --- |
 | 產品名稱 | 個人資產管理系統（暫定代號 WealthNote） |
-| 文件版本 | v0.1 草案 |
+| 文件版本 | v0.2（現況對齊版） |
 | 需求來源 | 問卷「個人資產/財務/金融管理系統需要哪些功能？限制？」共 29 則回饋 |
-| 部署平台 | GitHub Pages（靜態前端） |
-| 後端服務 | Firebase Authentication、Cloud Firestore、Firebase App Check |
+| 部署平台 | GitHub Pages（workflow 已加入儲存庫；正式部署尚未確認） |
+| 雲端服務 | Firebase Authentication、Cloud Firestore（前端已串接）；Firebase App Check 尚未設定 |
+| 目前資料儲存 | 未登入時使用瀏覽器 localStorage；登入後同步至使用者專屬 Firestore 路徑，並保留瀏覽器快取 |
 | 主要語系與幣別 | 繁體中文、新台幣（TWD）為基準幣別 |
+
+### 目前實作狀態
+
+目前版本為純前端 Web App，以下狀態以儲存庫中的 HTML、CSS、JavaScript、Firebase 規則與部署設定為準。後續章節中的需求是產品規格或目標架構，不代表均已實作。
+
+| 功能 | 目前狀態 |
+| --- | --- |
+| F1 記帳 | 已有快速記帳、收入／支出／轉帳／餘額調整、分類管理、月報、交易篩選及登入後的 Firestore 同步／離線快取；交易以頁面操作按鈕編輯或刪除，非左滑操作。 |
+| F2 資產總覽 | 已有淨資產、資產／負債小計、淨值快照與走勢；美元匯率由使用者手動設定。 |
+| F3 帳戶管理 | 已有手動新增、編輯、封存與餘額調整；尚無銀行或券商 CSV 匯入。 |
+| F4 資產配置 | 已有依資產類別、幣別、市場及用途檢視，設定目標比例、偏離提醒與再平衡金額試算。 |
+| F5 投資績效 | 已有投資交易、平均成本、損益、股利、總報酬率、XIRR 與計算明細；收盤價由使用者手動輸入，沒有自動報價排程。 |
+| F6 投資組合分析與規劃 | 尚未實作。 |
+| F7 風險指標 | 尚未實作。 |
+| F8 理財目標與短期／長期 | 帳戶已有短／中／長期用途標記；理財目標、進度與每月儲蓄額尚未實作。 |
+| F9 預算、F10 未來財務試算 | 尚未實作。 |
+
+Firebase SDK、Google 登入與 Firestore 使用者資料隔離已在程式中串接；目前儲存庫含 Firestore rules/indexes 設定與 GitHub Pages workflow，但這些設定尚未由此工作階段部署或驗證。App Check、PWA 安裝、銀行／券商自動報價仍未實作。設定頁提供 JSON 備份還原、交易與投資 CSV 匯出，以及清除目前登入帳戶或本機資料。
 
 ### 背景
 
@@ -91,6 +110,8 @@ MVP（v1.0）只做 P0：記帳、資產總覽、帳戶管理、資產配置、�
 | F10 未來財務試算 |  |  | ● |
 | 敏感欄位端對端加密 |  |  | ● |
 
+此表描述產品路線圖，不表示各版本已完成；目前程式的實作狀態以「目前實作狀態」表為準。
+
 ### 不在範圍內
 
 - 串接銀行／券商 API 自動抓帳（需取得開放銀行資格，且與「資料不外洩」要求衝突）。
@@ -98,9 +119,9 @@ MVP（v1.0）只做 P0：記帳、資產總覽、帳戶管理、資產配置、�
 - 原生 iOS／Android App（以 PWA 取代）。
 - 多人共用帳本與權限管理。
 
-## 功能需求
+## 目標功能需求
 
-每個功能以「使用者故事＋需求＋驗收條件」描述；所有金額以整數最小單位儲存（TWD 為元、USD 為分），避免浮點誤差。
+以下描述目標功能及驗收條件；目前版本與目標的差異請參照「目前實作狀態」。所有金額以整數最小單位儲存（TWD 為元、USD 為分），避免浮點誤差。
 
 ### F1 記帳（P0）
 
@@ -210,6 +231,8 @@ XIRR 定義（r 為使所有現金流折現總和為 0 的年化報酬率，Cᵢ
 
 回饋中的「不要…」全部轉為硬性限制（N1–N6），上線前每一項都須通過檢核；其餘為品質需求（N7–N10）。
 
+以下是產品目標與驗收要求，不代表目前版本已全部達成；目前實作狀態以本文件前段的狀態表為準。
+
 | 編號 | 來源回饋 | 需求 | 實作方式 |
 | --- | --- | --- | --- |
 | N1 | 不要推廣告訊息 | 無廣告、無導購、無聯盟行銷連結 | 不嵌入任何廣告 SDK；不載入第三方追蹤腳本；推播與 Email 僅用於使用者自設的提醒 |
@@ -225,19 +248,25 @@ XIRR 定義（r 為使所有現金流折現總和為 0 的年化報酬率，Cᵢ
 
 ### 平台限制
 
+以下 Firebase 額度與平台限制適用於目前已串接的 Firebase 服務；雲端安全規則是否已部署，仍須在 Firebase Console 確認。
+
 - **GitHub Pages 只能放靜態檔案**：沒有後端可以藏密鑰，所有邏輯在瀏覽器執行，資料安全完全依賴 Firebase 安全規則。Firebase 的 Web 設定值（apiKey 等）本來就會公開在前端，不是密碼，必須搭配安全規則、App Check 與「授權網域」限制使用。
 - **Firebase 免費 Spark 方案額度**：Cloud Firestore 每日免費額度為 2 萬次寫入與 5 萬次讀取，儲存空間 1 GiB；超過額度時該產品在當期會被停用，需升級 Blaze 方案。以每位使用者每日約 30 次寫入、300 次讀取估算，免費額度約可支撐 150 位日活躍使用者。
-- **Cloud Functions 需要 Blaze 付費方案**：因此 MVP 不使用 Cloud Functions，每日報價改由 GitHub Actions 排程抓取並寫入 Firestore（見系統架構）。
+- **Cloud Functions 需要 Blaze 付費方案**：目前沒有自動報價排程；未來若採用 GitHub Actions 更新報價，須另行設計安全的伺服器端寫入流程。
 
 ## 系統架構
 
-前端由 GitHub Pages 提供，在瀏覽器中直接以 Firebase SDK 存取 Firestore；唯一需要伺服器權限的工作（抓每日收盤價）交給 GitHub Actions 排程，因此整套系統可在 Firebase 免費方案上運作。
+目前前端為靜態 HTML/CSS/JavaScript，使用 Firebase Authentication 的 Google 登入；登入後以使用者 UID 存取 `users/{uid}` 底下的 Firestore 子集合，並以 localStorage 保存本機快取。Firestore rules 和 Pages workflow 已加入儲存庫，但實際部署結果需分別在 Firebase Console 與 GitHub Actions 確認。自動報價排程仍屬未實作規劃。
 
 &#91;embedded content: 系統架構 · 前端、Firebase、GitHub Actions\]
 
-### 技術選型
+### 目前與目標技術選型
 
-| 層級 | 選擇 | 理由 |
+目前實際使用原生 HTML、CSS、JavaScript、原生 SVG 圖表、Firebase JavaScript SDK 13.5.1（模組化）、Firebase Authentication、Cloud Firestore 與 localStorage。未使用 React、TypeScript、Vite 或第三方圖表框架。
+
+下表中仍未採用的技術列為後續目標：
+
+| 層級 | 目標選擇 | 理由 |
 | --- | --- | --- |
 | 前端框架 | React + TypeScript + Vite | 生態完整、型別安全，build 產出純靜態檔 |
 | 介面 | Tailwind CSS + Radix UI | 快速做出一致介面，元件內建無障礙支援 |
@@ -246,91 +275,53 @@ XIRR 定義（r 為使所有現金流折現總和為 0 的年化報酬率，Cᵢ
 | 離線與安裝 | Firestore 離線快取 + vite-plugin-pwa | 斷網可記帳，可加到主畫面 |
 | 路由 | Hash Router | GitHub Pages 不支援伺服器端重導 |
 | 測試 | Vitest、Playwright、Firebase Local Emulator Suite | 單元、端對端、安全規則測試 |
-| CI/CD | GitHub Actions → GitHub Pages | 推送即部署，規則與索引同步部署 |
-| 報價排程 | GitHub Actions 排程 + Node.js + firebase-admin | 不需 Cloud Functions，維持免費方案 |
+| CI/CD | GitHub Actions → GitHub Pages（workflow 已加入；執行未確認） | 推送即部署靜態網站 |
+| 報價排程 | GitHub Actions 排程 + Node.js + firebase-admin（尚未實作） | 不需 Cloud Functions，維持免費方案 |
 
-### 部署設定步驟
+### 部署設定與檢查
 
-1. 在 Firebase 主控台建立專案，啟用 Google 登入、Cloud Firestore（地區選 asia-east1 台灣）與 App Check。
-2. 在 Authentication 的「授權網域」加入 `<帳號>.github.io`（或自訂網域），移除不需要的網域。
-3. Firebase Web 設定值放在 GitHub Actions 的 Variables，build 時注入；服務帳戶金鑰放在 GitHub Secrets，只給報價排程使用。
-4. CI 以 `firebase deploy --only firestore:rules,firestore:indexes` 部署安全規則與索引，部署前先跑規則測試。
-5. 在儲存庫的 Pages 設定中，將來源設為 GitHub Actions。
-6. 報價排程設於週一至週五台灣時間 15:30（UTC 07:30）；非交易日抓不到新資料時保留舊值並記錄，不覆寫日期。GitHub 排程可能延遲數分鐘，且公開儲存庫長期無活動時排程會被停用，需設定失敗通知。
+儲存庫已包含 Firebase 專案設定、Firestore rules/indexes 與 GitHub Pages workflow。以下雲端設定需由專案擁有者在 Firebase Console／GitHub 確認；本地程式碼無法證明這些設定已套用：
 
-## Firestore 資料模型與安全規則
+1. 確認 Firebase 專案已啟用 Google Authentication，Cloud Firestore 預設資料庫已建立。
+2. 在 Authentication 授權網域加入 `localhost` 與正式 GitHub Pages 網域。
+3. 確認 `firebase-config.js` 的 Web 設定屬於同一個 Firebase 專案；Web 設定不是服務帳戶密鑰，不應把服務帳戶私鑰放在前端。
+4. 使用已登入 Firebase CLI 的專案擁有者執行 `firebase deploy --only firestore:rules,firestore:indexes --project my-finance-97a5d`，再以 Emulator 或 Console 驗證規則。
+5. 推送到 `main` 後確認 **Deploy GitHub Pages** workflow 成功，並檢查 GitHub Pages 網址可正常開啟。
+6. App Check 和自動報價排程尚未設定；若啟用，需另外部署與測試。
 
-所有個人資料放在 `users/{uid}` 底下的子集合，只有本人可讀寫；市場報價與匯率放在公用集合，登入者唯讀、只有 GitHub Actions 透過 Admin SDK 寫入。
+## Firestore 資料結構與安全規則
 
-| 集合路徑 | 主要欄位 | 說明 |
-| --- | --- | --- |
-| `users/{uid}` | displayName、baseCurrency、createdAt、settings（主題、提醒門檻） | 使用者設定，一人一筆 |
-| `users/{uid}/accounts/{accountId}` | name、institution、type、currency、openingBalance、horizon（short/mid/long）、archived | 銀行、券商、現金、信用卡、貸款帳戶 |
-| `users/{uid}/categories/{categoryId}` | name、kind（expense/income）、icon、order、archived | 收支分類 |
-| `users/{uid}/transactions/{txId}` | type、amount（整數最小單位）、currency、accountId、toAccountId、categoryId、date、note、createdAt、updatedAt | 收支、轉帳、餘額調整 |
-| `users/{uid}/trades/{tradeId}` | accountId、symbol、market、side（buy/sell/cashDividend/stockDividend/split）、quantity、price、fee、tax、date | 投資交易紀錄 |
-| `users/{uid}/assets/{assetId}` | type（property/insurance/other）、name、value、currency、valuedAt | 無市場報價的資產，手動估值 |
-| `users/{uid}/allocationTargets/default` | targets（類別→百分比）、driftThreshold | 目標配置 |
-| `users/{uid}/budgets/{yyyymm}` | total、byCategory、rollover | 每月預算（v1.1） |
-| `users/{uid}/goals/{goalId}` | name、targetAmount、deadline、accountIds | 理財目標（v1.1） |
-| `users/{uid}/snapshots/{yyyymmdd}` | netWorth、assets、liabilities、byClass | 每日淨值快照，用於走勢與風險指標 |
-| `marketPrices/{symbol}` | name、close、priceDate、source、fetchedAt | 收盤價，公用唯讀 |
-| `fxRates/{pair}` | rate、rateDate、source、fetchedAt | 匯率，公用唯讀 |
+目前程式使用登入者專屬的 `users/{uid}` 子集合。所有讀取會載入該使用者的集合，修改時以文件 ID 比對差異後批次寫入。
 
-設計原則：
+| 集合路徑 | 說明 |
+| --- | --- |
+| `users/{uid}/accounts/{accountId}` | 帳戶 |
+| `users/{uid}/categories/{categoryId}` | 收支分類 |
+| `users/{uid}/transactions/{txId}` | 收支、轉帳、餘額調整 |
+| `users/{uid}/trades/{tradeId}` | 投資交易紀錄 |
+| `users/{uid}/snapshots/{snapshotId}` | 淨值快照 |
+| `users/{uid}/marketPrices/{symbol}` | 使用者手動輸入的報價 |
+| `users/{uid}/settings/app` | 使用者偏好、匯率、目標配置與中繼資料 |
+| `users/{uid}/budgets/{yyyymm}`、`users/{uid}/goals/{goalId}` | 未來功能，尚未使用 |
 
-- 持股數量與成本不另存，一律由 `trades` 即時計算，確保績效可追溯（N3）。
-- 需建立的複合索引：`transactions` 依 date 降冪；`transactions` 依 accountId＋date；`trades` 依 symbol＋date。
-- 首頁只讀當月交易與最新快照，避免全量讀取以節省免費額度。
+目前畫面不使用複合查詢，`firestore.indexes.json` 尚無額外索引。交易列表、計算與篩選由前端處理。
 
-### 安全規則（草案）
+`firestore.rules` 的目前規則如下。它限制讀寫僅限已登入且 UID 相符的使用者；正式專案是否已部署此規則，必須在 Firebase Console 確認。規則目前未對每種文件內容做欄位驗證。
 
 ```javascript
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    function isOwner(uid) {
-      return request.auth != null && request.auth.uid == uid;
-    }
-    function validTx() {
-      let d = request.resource.data;
-      return d.amount is int
-        && (d.type == 'adjust' || d.amount > 0)
-        && d.type in ['expense', 'income', 'transfer', 'adjust']
-        && d.date is timestamp;
-    }
-
-    match /users/{uid} {
-      allow read, write: if isOwner(uid);
-
-      // 交易：寫入時驗證欄位
-      match /transactions/{txId} {
-        allow read, delete: if isOwner(uid);
-        allow create, update: if isOwner(uid) && validTx();
-      }
-      // 其他子集合：只允許白名單內的集合
-      match /{col}/{docId} {
-        allow read, write: if isOwner(uid)
-          && col in ['accounts', 'categories', 'trades', 'assets',
-                     'allocationTargets', 'budgets', 'goals', 'snapshots'];
-      }
-    }
-
-    match /marketPrices/{symbol} {
-      allow read: if request.auth != null;
-      allow write: if false; // 只允許 GitHub Actions 的 Admin SDK
-    }
-    match /fxRates/{pair} {
-      allow read: if request.auth != null;
-      allow write: if false;
+    match /users/{uid}/{document=**} {
+      allow read, write: if request.auth != null && request.auth.uid == uid;
     }
   }
 }
 ```
 
-規則需以 Firebase Local Emulator Suite 撰寫自動化測試，至少涵蓋：以他人 uid 讀寫必須失敗；未登入讀取報價必須失敗；支出金額為負或小數必須失敗；寫入白名單外的子集合必須失敗。
+需在 Emulator 或正式 Firebase 專案驗證：未登入讀寫失敗、使用者不能讀寫其他 UID、本人可讀寫自己的資料。Firestore 規則目前尚未加入欄位層級驗證。
 
-## UI/UX 原則與頁面清單
+## 目標 UI/UX 原則與頁面清單
 
 介面以「手機單手可操作、一眼看懂」為最高原則，對應回饋「畫面要清晰易懂」與「別做的太麻煩」。
 
@@ -344,13 +335,13 @@ service cloud.firestore {
 6. **空狀態有引導**：首次使用以 3 步驟引導（建立帳戶 → 記第一筆 → 設定目標配置），可跳過。
 7. **深淺色主題**：跟隨系統設定。
 
-### 頁面清單
+### 目標頁面清單（規劃）
 
 手機版底部導覽列為「首頁／記帳／資產／投資／更多」五項，桌機版改為左側欄。
 
 | 頁面 | 路徑 | 主要內容 | 版本 |
 | --- | --- | --- | --- |
-| 登入 | `/#/login` | Google 登入、隱私權聲明、個資告知 | v1.0 |
+| 登入 | 全域工具列彈出登入視窗 | Google 登入與同步狀態 | v1.0 |
 | 首頁儀表板 | `/#/` | 淨資產與走勢、本月收支、配置環圖、提醒 | v1.0 |
 | 記帳（彈出面板） | 全域 | 金額、類別、帳戶、日期，進階欄位收合 | v1.0 |
 | 交易列表 | `/#/transactions` | 依月列表、篩選、搜尋、月報圖 | v1.0 |
@@ -361,11 +352,11 @@ service cloud.firestore {
 | 目標 | `/#/goals` | 目標進度、短／中／長期分組 | v1.1 |
 | 分析 | `/#/insights` | 集中度、波動度、最大回撤、緊急預備金 | v1.1 |
 | 未來試算 | `/#/projection` | 三情境淨值推估與假設輸入 | v2.0 |
-| 設定 | `/#/settings` | 分類管理、幣別、配色、匯出、刪除帳號 | v1.0 |
+| 設定 | `/#/settings` | 分類管理、幣別、配色、匯出、清除目前帳戶資料 | v1.0 |
 
 路徑採用 Hash Router（`#/`），因為 GitHub Pages 無法設定伺服器端重導，可避免重新整理時出現 404。
 
-## 里程碑
+## 目標里程碑（估算）
 
 以 2027 年 1 月 4 日開工、1 位全端工程師加 1 位設計師估算，v1.0 預計 2027 年 4 月 6 日上線；日期為假設，待確認人力後調整。
 
@@ -373,9 +364,9 @@ service cloud.firestore {
 
 MVP 開發的 4 個衝刺依序為：登入與記帳 → 帳戶與資產總覽 → 投資績效與報價排程 → 資產配置與首頁儀表板。
 
-## 成功指標
+## 目標成功指標（上線後量測）
 
-指標以不使用第三方追蹤為前提（N1），由每週一次的管理腳本統計 Firestore 匿名彙總數字，不讀取個別交易內容。
+以下指標尚未開始量測；原規劃以不使用第三方追蹤為前提（N1），並以 Firestore 匿名彙總數字統計，不讀取個別交易內容。
 
 | 指標 | 目標值 | 量測方式 |
 | --- | --- | --- |

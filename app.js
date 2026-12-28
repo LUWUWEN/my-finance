@@ -6,7 +6,9 @@
 (() => {
   'use strict';
 
-  const STORAGE_KEY = 'wealthnote_v1';
+  const STORAGE_KEY = 'trip_wealthnote_v1';
+  const LEGACY_STORAGE_KEY = 'wealthnote_v1';
+  const USER_STORAGE_PREFIX = `${STORAGE_KEY}_user_`;
   const SCHEMA_VERSION = 1;
   const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -997,40 +999,58 @@
     };
   }
 
-  function loadState() {
+  function normalizeState(parsed) {
+    const base = createEmptyState();
+    return {
+      ...base,
+      ...parsed,
+      meta: { ...base.meta, ...(parsed.meta || {}) },
+      settings: { ...base.settings, ...(parsed.settings || {}) },
+      fxRates: { ...base.fxRates, ...(parsed.fxRates || {}) },
+      allocationTargets: {
+        ...base.allocationTargets,
+        ...(parsed.allocationTargets || {}),
+        byDimension: {
+          ...base.allocationTargets.byDimension,
+          ...((parsed.allocationTargets && parsed.allocationTargets.byDimension) || {})
+        }
+      },
+      categories: Array.isArray(parsed.categories) && parsed.categories.length > 0 ? parsed.categories : base.categories,
+      accounts: Array.isArray(parsed.accounts) ? parsed.accounts : [],
+      transactions: Array.isArray(parsed.transactions) ? parsed.transactions : [],
+      trades: Array.isArray(parsed.trades) ? parsed.trades : [],
+      marketPrices: parsed.marketPrices && typeof parsed.marketPrices === 'object' ? parsed.marketPrices : {},
+      snapshots: parsed.snapshots && typeof parsed.snapshots === 'object' ? parsed.snapshots : {}
+    };
+  }
+
+  function loadState(storageKey = STORAGE_KEY) {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      let raw = localStorage.getItem(storageKey);
+      if (!raw && storageKey === STORAGE_KEY) {
+        raw = localStorage.getItem(LEGACY_STORAGE_KEY);
+      }
       if (!raw) return createEmptyState();
       const parsed = JSON.parse(raw);
       if (!parsed || typeof parsed !== 'object') return createEmptyState();
-      const base = createEmptyState();
-      return {
-        ...base,
-        ...parsed,
-        meta: { ...base.meta, ...(parsed.meta || {}) },
-        settings: { ...base.settings, ...(parsed.settings || {}) },
-        fxRates: { ...base.fxRates, ...(parsed.fxRates || {}) },
-        allocationTargets: {
-          ...base.allocationTargets,
-          ...(parsed.allocationTargets || {}),
-          byDimension: {
-            ...base.allocationTargets.byDimension,
-            ...((parsed.allocationTargets && parsed.allocationTargets.byDimension) || {})
-          }
-        },
-        categories: Array.isArray(parsed.categories) && parsed.categories.length > 0 ? parsed.categories : base.categories,
-        accounts: Array.isArray(parsed.accounts) ? parsed.accounts : [],
-        transactions: Array.isArray(parsed.transactions) ? parsed.transactions : [],
-        trades: Array.isArray(parsed.trades) ? parsed.trades : [],
-        marketPrices: parsed.marketPrices && typeof parsed.marketPrices === 'object' ? parsed.marketPrices : {},
-        snapshots: parsed.snapshots && typeof parsed.snapshots === 'object' ? parsed.snapshots : {}
-      };
-    } catch {
+      return normalizeState(parsed);
+    } catch (error) {
+      console.error('讀取本機資料失敗。', error);
+      showToast('無法讀取本機資料，請先保留瀏覽器資料並檢查備份。');
       return createEmptyState();
     }
   }
 
+  let activeStorageKey = STORAGE_KEY;
   let state = loadState();
+  let firebaseServices = null;
+  let firebaseAuth = null;
+  let firestoreDb = null;
+  let currentUser = null;
+  let cloudReady = false;
+  let authLoading = false;
+  let authStateVersion = 0;
+  const cloudBaselines = new Map();
   const ui = {
     route: '/',
     trendRange: '6M',
@@ -1044,15 +1064,373 @@
     lastFocusEl: null
   };
 
+  const CLOUD_COLLECTIONS = ['categories', 'accounts', 'transactions', 'trades', 'snapshots', 'marketPrices'];
+
+  function userStorageKey(uid) {
+    return `${USER_STORAGE_PREFIX}${encodeURIComponent(uid)}`;
+  }
+
+  function userCollection(uid, name) {
+    return firebaseServices.collection(firestoreDb, 'users', uid, name);
+  }
+
+  function cloudMapFor(stateValue, collectionName) {
+    const result = new Map();
+    const value = stateValue[collectionName];
+    if (collectionName === 'categories' || collectionName === 'accounts' || collectionName === 'transactions' || collectionName === 'trades') {
+      for (const record of Array.isArray(value) ? value : []) {
+        if (record && record.id) result.set(String(record.id), record);
+      }
+    } else {
+      for (const [id, record] of Object.entries(value && typeof value === 'object' ? value : {})) {
+        result.set(id, collectionName === 'marketPrices'
+          ? { ...record, symbol: id }
+          : { ...record, recordKey: id });
+      }
+    }
+    return result;
+  }
+
+  function cloudSettingsFor(stateValue) {
+    return {
+      schemaVersion: stateValue.schemaVersion,
+      meta: stateValue.meta,
+      settings: stateValue.settings,
+      fxRates: stateValue.fxRates,
+      allocationTargets: stateValue.allocationTargets
+    };
+  }
+
+  async function loadCloudState(uid) {
+    const emptyState = createEmptyState();
+    const snapshots = await Promise.all([
+      ...CLOUD_COLLECTIONS.map((name) => firebaseServices.getDocs(userCollection(uid, name))),
+      firebaseServices.getDoc(firebaseServices.doc(firestoreDb, 'users', uid, 'settings', 'app'))
+    ]);
+    let hasCloudData = false;
+
+    for (let index = 0; index < CLOUD_COLLECTIONS.length; index += 1) {
+      const name = CLOUD_COLLECTIONS[index];
+      const collectionSnapshot = snapshots[index];
+      if (!collectionSnapshot.empty) hasCloudData = true;
+      for (const document of collectionSnapshot.docs) {
+        const record = document.data();
+        if (name === 'categories' || name === 'accounts' || name === 'transactions' || name === 'trades') {
+          record.id = record.id || decodeURIComponent(document.id);
+          emptyState[name].push(record);
+        } else if (name === 'marketPrices') {
+          const symbol = record.symbol || decodeURIComponent(document.id);
+          delete record.symbol;
+          emptyState.marketPrices[symbol] = record;
+        } else {
+          const recordKey = record.recordKey || document.id;
+          delete record.recordKey;
+          emptyState.snapshots[recordKey] = record;
+        }
+      }
+    }
+
+    const settingsDocument = snapshots[CLOUD_COLLECTIONS.length];
+    if (settingsDocument.exists) {
+      hasCloudData = true;
+      Object.assign(emptyState, settingsDocument.data());
+    }
+
+    return { state: normalizeState(emptyState), hasCloudData };
+  }
+
+  function hasLocalData(stateValue) {
+    const defaultState = createEmptyState();
+    return stateValue.accounts.length > 0
+      || stateValue.transactions.length > 0
+      || stateValue.trades.length > 0
+      || Object.keys(stateValue.marketPrices).length > 0
+      || Object.keys(stateValue.snapshots).length > 0
+      || stableStringify(stateValue.categories) !== stableStringify(defaultState.categories)
+      || stateValue.settings.theme !== defaultState.settings.theme
+      || stateValue.settings.colorScheme !== defaultState.settings.colorScheme
+      || stateValue.settings.driftThreshold !== defaultState.settings.driftThreshold
+      || stateValue.fxRates.USD_TWD.rate !== defaultState.fxRates.USD_TWD.rate
+      || stateValue.meta.onboardSkipped
+      || stableStringify(stateValue.allocationTargets) !== stableStringify(defaultState.allocationTargets);
+  }
+
+  function stableStringify(value) {
+    if (Array.isArray(value)) {
+      return `[${value.map(stableStringify).join(',')}]`;
+    }
+    if (value && typeof value === 'object') {
+      return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stableStringify(value[key])}`).join(',')}}`;
+    }
+    return JSON.stringify(value);
+  }
+
+  function statesAreEqual(left, right) {
+    const canonicalize = (stateValue) => ({
+      schemaVersion: stateValue.schemaVersion,
+      meta: stateValue.meta,
+      settings: stateValue.settings,
+      fxRates: stateValue.fxRates,
+      allocationTargets: stateValue.allocationTargets,
+      categories: [...stateValue.categories].sort((a, b) => String(a.id).localeCompare(String(b.id))),
+      accounts: [...stateValue.accounts].sort((a, b) => String(a.id).localeCompare(String(b.id))),
+      transactions: [...stateValue.transactions].sort((a, b) => String(a.id).localeCompare(String(b.id))),
+      trades: [...stateValue.trades].sort((a, b) => String(a.id).localeCompare(String(b.id))),
+      marketPrices: stateValue.marketPrices,
+      snapshots: stateValue.snapshots
+    });
+    return stableStringify(canonicalize(left)) === stableStringify(canonicalize(right));
+  }
+
+  function syncStateToCloud(uid, nextState) {
+    const previousState = cloudBaselines.get(uid) || createEmptyState();
+    const operations = [];
+
+    for (const name of CLOUD_COLLECTIONS) {
+      const previous = cloudMapFor(previousState, name);
+      const next = cloudMapFor(nextState, name);
+      const recordIds = new Set([...previous.keys(), ...next.keys()]);
+      for (const id of recordIds) {
+        const ref = firebaseServices.doc(userCollection(uid, name), encodeURIComponent(id));
+        if (!next.has(id)) {
+          operations.push({ type: 'delete', ref });
+        } else if (!previous.has(id) || stableStringify(previous.get(id)) !== stableStringify(next.get(id))) {
+          operations.push({ type: 'set', ref, data: next.get(id) });
+        }
+      }
+    }
+
+    const previousSettings = cloudSettingsFor(previousState);
+    const nextSettings = cloudSettingsFor(nextState);
+    if (stableStringify(previousSettings) !== stableStringify(nextSettings)) {
+      operations.push({
+        type: 'set',
+        ref: firebaseServices.doc(firestoreDb, 'users', uid, 'settings', 'app'),
+        data: nextSettings
+      });
+    }
+
+    const commits = [];
+    for (let offset = 0; offset < operations.length; offset += 450) {
+      const batch = firebaseServices.writeBatch(firestoreDb);
+      const chunk = operations.slice(offset, offset + 450);
+      for (const operation of chunk) {
+        if (operation.type === 'delete') batch.delete(operation.ref);
+        else batch.set(operation.ref, operation.data);
+      }
+      commits.push(batch.commit());
+    }
+
+    cloudBaselines.set(uid, nextState);
+    return Promise.all(commits);
+  }
+
+  function queueCloudSync() {
+    if (!currentUser || !cloudReady) return;
+    const uid = currentUser.uid;
+    const stateSnapshot = JSON.parse(JSON.stringify(state));
+    try {
+      syncStateToCloud(uid, stateSnapshot).catch((error) => {
+        console.error('Firebase 雲端同步失敗。', error);
+        if (currentUser && currentUser.uid === uid) {
+          cloudReady = false;
+          updateAuthControls();
+        }
+        showToast(`雲端同步失敗（${error.code || 'unknown'}）；本機資料仍保留，請檢查 Firestore 規則與網路。`);
+      });
+    } catch (error) {
+      console.error('Firebase 雲端同步無法排入佇列。', error);
+      if (currentUser && currentUser.uid === uid) {
+        cloudReady = false;
+        updateAuthControls();
+      }
+      showToast(`雲端同步失敗（${error.code || 'unknown'}）；本機資料仍保留。`);
+    }
+  }
+
+  function updateAuthControls() {
+    const button = document.getElementById('auth-button');
+    const status = document.getElementById('auth-status');
+    const privacyStatus = document.getElementById('privacy-storage-status');
+    const sidebarStatus = document.getElementById('sidebar-storage-status');
+    if (!button || !status || !privacyStatus || !sidebarStatus) return;
+
+    if (!firebaseAuth) {
+      status.textContent = '本機模式';
+      button.textContent = 'Firebase 無法使用';
+      button.disabled = true;
+      privacyStatus.textContent = '資料僅儲存於此瀏覽器；Firebase 連線目前不可用。';
+      sidebarStatus.textContent = '本機模式 · Firebase 不可用';
+    } else if (currentUser && cloudReady) {
+      status.textContent = '已登入，雲端同步開啟';
+      button.textContent = '登出';
+      button.disabled = false;
+      privacyStatus.textContent = '資料儲存於此瀏覽器，並同步至登入者的私人 Firebase 帳戶。';
+      sidebarStatus.textContent = '已登入 · 私人雲端同步';
+    } else if (authLoading) {
+      status.textContent = '正在連線至雲端';
+      button.textContent = '載入中…';
+      button.disabled = true;
+      privacyStatus.textContent = '正在載入 Firebase 帳戶資料；請勿關閉此頁。';
+      sidebarStatus.textContent = '正在載入雲端資料';
+    } else if (currentUser) {
+      status.textContent = '雲端尚未連線';
+      button.textContent = '重試雲端同步';
+      button.disabled = false;
+      privacyStatus.textContent = '雲端尚未連線；變更暫存於此瀏覽器，尚未同步。';
+      sidebarStatus.textContent = '雲端同步尚未完成';
+    } else {
+      status.textContent = '本機模式';
+      button.textContent = 'Google 登入同步';
+      button.disabled = false;
+      privacyStatus.textContent = '未登入時，資料僅儲存於此瀏覽器；登入後可同步至私人 Firebase 帳戶。';
+      sidebarStatus.textContent = '未登入資料僅存本機';
+    }
+  }
+
+  async function activateFirebaseUser(user) {
+    const version = ++authStateVersion;
+    currentUser = user;
+    cloudReady = false;
+    authLoading = Boolean(user);
+
+    if (!user) {
+      activeStorageKey = STORAGE_KEY;
+      state = loadState(STORAGE_KEY);
+      applyThemeSettings();
+      authLoading = false;
+      updateAuthControls();
+      renderCurrentRoute();
+      return;
+    }
+
+    const anonymousState = loadState(STORAGE_KEY);
+    activeStorageKey = userStorageKey(user.uid);
+    const cachedUserState = loadState(activeStorageKey);
+    state = cachedUserState;
+    applyThemeSettings();
+    updateAuthControls();
+    renderCurrentRoute();
+
+    try {
+      const cloudResult = await loadCloudState(user.uid);
+      if (version !== authStateVersion) return;
+
+      cloudBaselines.set(user.uid, cloudResult.state);
+      if (!cloudResult.hasCloudData) {
+        const localCandidate = hasLocalData(anonymousState) ? anonymousState : cachedUserState;
+        if (hasLocalData(localCandidate) && window.confirm('此 Firebase 帳戶目前沒有雲端資料。要將本機資料匯入此帳戶嗎？選擇「取消」會使用空白雲端資料；本機資料仍保留。')) {
+          state = localCandidate;
+          cloudReady = true;
+          saveState(true);
+        } else {
+          state = cloudResult.state;
+          cloudReady = true;
+          saveState(true);
+        }
+      } else {
+        if (hasLocalData(cachedUserState) && !statesAreEqual(cachedUserState, cloudResult.state)) {
+          const backupKey = `${activeStorageKey}_conflict_${Date.now()}`;
+          localStorage.setItem(backupKey, JSON.stringify(cachedUserState));
+          const useCloud = window.confirm('此瀏覽器的登入帳戶快取與雲端資料不同。快取已另存於本機，且不會自動合併。要改用雲端資料嗎？選「取消」會保留本機快取，請先從設定頁匯出備份。');
+          if (useCloud) {
+            state = cloudResult.state;
+            cloudReady = true;
+            saveState(true);
+            showToast('已採用雲端資料；衝突快取仍保留於此瀏覽器。');
+          } else {
+            state = cachedUserState;
+            cloudReady = false;
+            showToast('未覆蓋本機資料；請先匯出備份，再按「重試雲端同步」。');
+          }
+        } else {
+          state = cloudResult.state;
+          cloudReady = true;
+          saveState(true);
+        }
+        if (hasLocalData(anonymousState)) {
+          showToast('本機未登入資料仍保留，未自動合併至雲端。');
+        }
+      }
+    } catch (error) {
+      if (version !== authStateVersion) return;
+      console.error('載入 Firebase 雲端資料失敗。', error);
+      state = cachedUserState;
+      cloudReady = false;
+      showToast(`雲端資料載入失敗（${error.code || 'unknown'}）；本機快取仍保留，請檢查 Firebase 設定及 Firestore 規則。`);
+    }
+
+    if (version === authStateVersion) {
+      authLoading = false;
+      applyThemeSettings();
+      updateAuthControls();
+      renderCurrentRoute();
+    }
+  }
+
+  function initializeFirebase() {
+    if (!window.firebaseServices || !window.firebaseServices.db) {
+      if (window.firebaseServicesError) throw window.firebaseServicesError;
+      throw new Error('Firebase SDK 或 Web 設定未載入。');
+    }
+    firebaseServices = window.firebaseServices;
+    firebaseAuth = firebaseServices.auth;
+    firestoreDb = firebaseServices.db;
+    updateAuthControls();
+    if (firebaseServices.persistenceError) {
+      console.error('Firestore 持久快取初始化失敗，已改用記憶體快取。', firebaseServices.persistenceError);
+      showToast('Firestore 離線快取未啟用；連線時仍可同步。');
+    }
+
+    firebaseServices.onAuthStateChanged(firebaseAuth,
+      (user) => {
+        activateFirebaseUser(user).catch((error) => {
+          console.error('Firebase 登入狀態處理失敗。', error);
+          authLoading = false;
+          cloudReady = false;
+          updateAuthControls();
+          renderCurrentRoute();
+          showToast(`Firebase 初始化失敗（${error.code || 'unknown'}）。`);
+        });
+      },
+      (error) => {
+        console.error('Firebase 登入狀態監聽失敗。', error);
+        authLoading = false;
+        cloudReady = false;
+        updateAuthControls();
+        renderCurrentRoute();
+        showToast(`Firebase 登入狀態讀取失敗（${error.code || 'unknown'}）。`);
+      }
+    );
+  }
+
+  async function handleAuthButton() {
+    if (!firebaseAuth) return;
+    try {
+      if (currentUser && cloudReady) {
+        await firebaseServices.signOut(firebaseAuth);
+      } else if (currentUser) {
+        await activateFirebaseUser(currentUser);
+      } else {
+        const provider = new firebaseServices.GoogleAuthProvider();
+        await firebaseServices.signInWithPopup(firebaseAuth, provider);
+      }
+    } catch (error) {
+      console.error('Firebase 登入操作失敗。', error);
+      showToast(`登入或登出失敗（${error.code || 'unknown'}）；請確認 Google 登入提供者與授權網域設定。`);
+    }
+  }
+
   function saveState(skipSnapshot = false) {
     if (!skipSnapshot) {
       recordDailySnapshot(false);
     }
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      localStorage.setItem(activeStorageKey, JSON.stringify(state));
     } catch (err) {
       showToast('儲存失敗：瀏覽器儲存空間可能已滿，建議先匯出備份。');
     }
+    queueCloudSync();
   }
 
   function recordDailySnapshot(saveAfter = true) {
@@ -3155,9 +3533,12 @@
             showToast('匯入失敗：JSON 檔案格式不符。');
             return;
           }
-          showConfirmModal('匯入備份資料', '匯入將會覆蓋目前瀏覽器中的所有資料，確定繼續嗎？', '確定覆蓋匯入', () => {
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(parsed));
-            state = loadState();
+          const importScope = currentUser && cloudReady
+            ? '此瀏覽器快取與目前 Firebase 帳戶的雲端資料'
+            : '目前瀏覽器中的資料';
+          showConfirmModal('匯入備份資料', `匯入將會覆蓋${importScope}，確定繼續嗎？`, '確定覆蓋匯入', () => {
+            state = normalizeState(parsed);
+            saveState(true);
             applyThemeSettings();
             renderCurrentRoute();
             showToast('已成功還原備份資料');
@@ -3198,13 +3579,17 @@
           type: 'button',
           class: 'btn btn-sm btn-danger',
           onClick: () => {
-            showConfirmModal('一鍵刪除全部資料', '此動作會永久清除本機瀏覽器內的所有帳戶、記帳、投資紀錄與設定，且無法復原。確定繼續嗎？', '我確定要全部刪除', () => {
+            showConfirmModal('一鍵刪除全部資料', '此動作會永久清除目前瀏覽器資料；若已登入，也會刪除此 Firebase 帳戶的雲端資料。此動作無法復原，請先匯出備份。確定繼續嗎？', '我確定要全部刪除', () => {
               showConfirmModal('再次確認刪除', '請再次確認：刪除後若無備份 JSON 檔，所有資料將無法救回。', '立即清除', () => {
-                localStorage.removeItem(STORAGE_KEY);
+                localStorage.removeItem(activeStorageKey);
+                if (activeStorageKey === STORAGE_KEY) {
+                  localStorage.removeItem(LEGACY_STORAGE_KEY);
+                }
                 state = createEmptyState();
                 applyThemeSettings();
+                saveState(true);
                 renderCurrentRoute();
-                showToast('已刪除全部本機資料');
+                showToast('已要求刪除目前資料；雲端刪除結果以同步狀態為準。');
               });
             });
           }
@@ -3215,7 +3600,7 @@
     const privacyCard = el('section', { class: 'card' },
       el('div', { class: 'card-header' }, el('h2', { class: 'card-title', text: '隱私保護與系統聲明' })),
       el('div', { class: 'stack-sm text-sm text-muted' },
-        el('p', { style: { margin: 0 }, text: '• 資料儲存位置：所有帳務、帳戶與投資紀錄僅儲存於您目前使用的瀏覽器 localStorage 中，不會上傳至任何伺服器。' }),
+        el('p', { style: { margin: 0 }, text: '• 未登入時資料只保存在此瀏覽器；登入 Google 後會同步至該帳戶的 Firestore 使用者資料路徑。不同登入帳戶的資料分開儲存。' }),
         el('p', { style: { margin: 0 }, text: '• 無廣告與無追蹤：本站不含廣告 SDK、導購連結或第三方分析追蹤腳本。' }),
         el('p', { style: { margin: 0 }, text: '• 不碰金流與密碼：本站不提供下單、轉帳、入金，也不會要求您輸入銀行或券商密碼。' }),
         el('p', { style: { margin: 0 }, text: '• 非投資顧問：所有績效僅由您輸入的交易與報價計算，再平衡只提供金額試算，不推薦任何標的。' })
@@ -3385,6 +3770,13 @@
     const topActions = document.getElementById('topbar-actions');
     if (!main || !titleEl || !topActions) return;
 
+    if (authLoading) {
+      titleEl.textContent = '雲端資料載入中';
+      clearAndRender(topActions);
+      clearAndRender(main, el('div', { class: 'empty-state' }, el('p', { text: '正在載入此 Google 帳戶的資料，請稍候。' })));
+      return;
+    }
+
     titleEl.textContent = ROUTE_TITLES[route] || '首頁總覽';
     updateNavHighlight(route);
 
@@ -3398,6 +3790,7 @@
 
   function init() {
     applyThemeSettings();
+    updateAuthControls();
 
     // 每日首次開啟自動寫入一筆淨值快照
     const todayKey = dateKeyCompact(todayStr());
@@ -3408,6 +3801,7 @@
     document.getElementById('fab-add-tx').addEventListener('click', () => openQuickTxModal());
     document.getElementById('modal-close').addEventListener('click', closeModal);
     document.getElementById('modal-backdrop').addEventListener('click', closeModal);
+    document.getElementById('auth-button').addEventListener('click', handleAuthButton);
 
     document.getElementById('more-menu-btn').addEventListener('click', () => {
       document.getElementById('more-sheet').classList.remove('hidden');
@@ -3429,6 +3823,14 @@
       closeMoreSheet();
       renderCurrentRoute();
     });
+
+    try {
+      initializeFirebase();
+    } catch (error) {
+      console.error('Firebase 初始化失敗，將維持本機模式。', error);
+      updateAuthControls();
+      showToast('Firebase 尚未載入；目前資料僅儲存在本機。');
+    }
 
     renderCurrentRoute();
   }
