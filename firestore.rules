@@ -28,7 +28,8 @@ service cloud.firestore {
     }
 
     match /workspaces/{workspaceId} {
-      allow get, list: if hasMemberEmail(resource.data.memberEmails);
+      allow get, list: if hasVerifiedEmail()
+        && request.auth.token.email.lower() in resource.data.memberEmails;
 
       allow create: if hasVerifiedEmail()
         && request.resource.data.keys().hasOnly([
