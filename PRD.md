@@ -4,7 +4,7 @@ Dec 28, 2026 · @Weichi
 
 ## 產品概述
 
-本文件描述個人資產與財務管理系統的產品目標及目前實作狀況。產品目標為免費、無廣告、以隱私為優先的個人理財 Web App，以記帳為入口，並以資產配置與投資績效為核心。目前程式使用 Firebase Authentication（Google 登入）與 Cloud Firestore；未登入時資料只存在瀏覽器，登入後使用者資料存於自己的 Firestore 路徑，並保留 localStorage 快取。正式雲端規則與網站部署狀態仍須以 Firebase Console、GitHub Actions 執行結果確認。
+本文件描述個人資產與財務管理系統的產品目標及目前實作狀況。產品目標為免費、無廣告、以隱私為優先的理財 Web App，以記帳為入口，並以資產配置與投資績效為核心。帳本以私人 Firestore 工作區儲存；只有已驗證且列於工作區 `memberEmails` 的 Google 帳號可以存取。正式雲端規則與網站部署狀態仍須以 Firebase Console、GitHub Actions 執行結果確認。
 
 | 項目 | 內容 |
 | --- | --- |
@@ -13,7 +13,7 @@ Dec 28, 2026 · @Weichi
 | 需求來源 | 問卷「個人資產/財務/金融管理系統需要哪些功能？限制？」共 29 則回饋 |
 | 部署平台 | GitHub Pages（workflow 已加入儲存庫；正式部署尚未確認） |
 | 雲端服務 | Firebase Authentication、Cloud Firestore（前端已串接）；Firebase App Check 尚未設定 |
-| 目前資料儲存 | 未登入時使用瀏覽器 localStorage；登入後同步至使用者專屬 Firestore 路徑，並保留瀏覽器快取 |
+| 目前資料儲存 | Google 登入後存於 Firestore 工作區；localStorage 僅作舊資料的一次性遷移來源，離線使用由 Firestore 持久快取支援 |
 | 主要語系與幣別 | 繁體中文、新台幣（TWD）為基準幣別 |
 
 ### 目前實作狀態
@@ -32,7 +32,7 @@ Dec 28, 2026 · @Weichi
 | F8 理財目標與短期／長期 | 帳戶已有短／中／長期用途標記；理財目標、進度與每月儲蓄額尚未實作。 |
 | F9 預算、F10 未來財務試算 | 尚未實作。 |
 
-Firebase SDK、Google 登入與 Firestore 使用者資料隔離已在程式中串接；目前儲存庫含 Firestore rules/indexes 設定與 GitHub Pages workflow，但這些設定尚未由此工作階段部署或驗證。App Check、PWA 安裝、銀行／券商自動報價仍未實作。設定頁提供 JSON 備份還原、交易與投資 CSV 匯出，以及清除目前登入帳戶或本機資料。
+Firebase SDK、Google 登入、工作區成員管理及以已驗證 email 控制 Firestore 存取已在程式中串接；建立新工作區時可選擇遷移舊 localStorage 或 `users/{uid}` 資料，來源會保留。儲存庫含 Firestore rules/indexes 設定與 GitHub Pages workflow，但雲端部署仍須在 Firebase Console 與 GitHub Actions 確認。App Check、PWA 安裝、銀行／券商自動報價仍未實作。設定頁提供 JSON 備份還原、交易與投資 CSV 匯出，以及由擁有者清除工作區資料。
 
 ### 背景
 
@@ -43,13 +43,13 @@ Firebase SDK、Google 登入與 Firestore 使用者資料隔離已在程式中�
 1. **記帳要快**：一筆支出從開啟到儲存不超過 10 秒、3 次點擊。
 2. **一頁看清全貌**：首頁即可看到淨資產、資產配置比例與本月收支。
 3. **績效算得對**：投資報酬全部由使用者的交易紀錄計算，每個數字都能點開看公式與來源。
-4. **資料只屬於自己**：不公開、不分享、不賣資料、不放廣告。
+4. **資料只對工作區成員開放**：不公開、不賣資料、不放廣告；僅擁有者管理成員名單。
 
 ### 非目標
 
 - 不提供個股推薦、投資建議或代操。
 - 不提供下單、轉帳、入金等金流功能。
-- 不做社群、排行榜或公開分享資產。
+- 不做社群、排行榜或公開分享資產；工作區僅供明確列入成員名單的使用者使用。
 
 ## 使用者回饋歸納
 
@@ -74,7 +74,7 @@ Firebase SDK、Google 登入與 Firestore 使用者資料隔離已在程式中�
 
 ## 目標使用者與使用情境
 
-主要使用者是「有在記帳或想開始記帳、且持有存款與股票/ETF」的台灣個人用戶；系統為單人使用，不含家庭共用帳本（列為待決事項）。
+主要使用者是「有在記帳或想開始記帳、且持有存款與股票/ETF」的台灣個人用戶。使用者可建立多個私人財務工作區，並邀請已驗證 Google email 的成員共同讀寫。
 
 | 使用者類型 | 現況 | 最在意 | 主要使用功能 |
 | --- | --- | --- | --- |
@@ -239,7 +239,7 @@ XIRR 定義（r 為使所有現金流折現總和為 0 的年化報酬率，Cᵢ
 | N2 | 不要詐騙 | 系統不碰金流、不索取金融密碼 | 不提供入金、下單、轉帳；不要求輸入網銀或券商密碼；只用 Google 帳號登入；頁尾公告唯一官方網址與「本站不會主動聯繫您要求匯款」 |
 | N3 | 不要捏造投資績效；不要做夢 | 數字皆可驗證、試算不誇大 | 績效只由交易紀錄計算且不可手改；每個數字可展開公式；試算預設保守情境並固定顯示「非預測」聲明 |
 | N4 | 不要提供不準確或過期的金融市場資訊 | 報價附來源與時間 | 收盤價取自臺灣證券交易所與櫃買中心 OpenAPI；每筆報價記錄資料日期；逾 1 個交易日顯示過期警示；抓取失敗時顯示上次成功日期，不以舊價冒充新價 |
-| N5 | 不要把資產狀況上傳到網路上公開 | 資料預設且永遠私人 | 不提供公開分享頁；Firestore 安全規則只允許本人讀寫；GitHub 倉庫只放程式碼，不放任何使用者資料或金鑰 |
+| N5 | 不要把資產狀況上傳到網路上公開 | 工作區非公開，只有成員可存取 | 不提供公開分享頁；Firestore 規則要求登入 email 已驗證且列於工作區 `memberEmails`；僅擁有者可管理成員；GitHub 倉庫不放使用者資料或服務帳戶密鑰 |
 | N6 | 限制資料外洩 | 最小化蒐集、可匯出、可刪除 | 只存記帳必要欄位；App Check 阻擋非本站請求；提供 JSON/CSV 匯出與一鍵刪除帳號及全部資料；v2.0 敏感欄位端對端加密 |
 | N7 | 別做的太麻煩；畫面要清晰易懂；不要把細項填入 | 少欄位、少步驟、好閱讀 | 記帳必填 2 欄；首頁最多 4 張卡片；字級 ≥ 16px；數字千分位與正負色彩一致 |
 | N8 | — | 效能 | 首頁於 4G 網路 LCP < 2.5 秒；JS 首包 gzip 後 < 250 KB |
@@ -256,13 +256,13 @@ XIRR 定義（r 為使所有現金流折現總和為 0 的年化報酬率，Cᵢ
 
 ## 系統架構
 
-目前前端為靜態 HTML/CSS/JavaScript，使用 Firebase Authentication 的 Google 登入；登入後以使用者 UID 存取 `users/{uid}` 底下的 Firestore 子集合，並以 localStorage 保存本機快取。Firestore rules 和 Pages workflow 已加入儲存庫，但實際部署結果需分別在 Firebase Console 與 GitHub Actions 確認。自動報價排程仍屬未實作規劃。
+目前前端為靜態 HTML/CSS/JavaScript，使用 Firebase Authentication 的 Google 登入；登入者只能查詢其已驗證 email 列於 `memberEmails` 的 `workspaces/{workspaceId}`。工作區資料位於該路徑的子集合，Firestore IndexedDB 快取支援離線使用；localStorage 僅供既有資料一次性遷移。rules 和 Pages workflow 已加入儲存庫，但實際部署結果需分別在 Firebase Console 與 GitHub Actions 確認。自動報價排程仍屬未實作規劃。
 
 &#91;embedded content: 系統架構 · 前端、Firebase、GitHub Actions\]
 
 ### 目前與目標技術選型
 
-目前實際使用原生 HTML、CSS、JavaScript、原生 SVG 圖表、Firebase JavaScript SDK 13.5.1（模組化）、Firebase Authentication、Cloud Firestore 與 localStorage。未使用 React、TypeScript、Vite 或第三方圖表框架。
+目前實際使用原生 HTML、CSS、JavaScript、原生 SVG 圖表、Firebase JavaScript SDK 13.5.1（官方 CDN、模組化）、Firebase Authentication 與 Cloud Firestore。localStorage 僅讀取舊資料供一次性遷移，不作為工作區儲存層。未使用 React、TypeScript、Vite 或第三方圖表框架。
 
 下表中仍未採用的技術列為後續目標：
 
@@ -271,8 +271,8 @@ XIRR 定義（r 為使所有現金流折現總和為 0 的年化報酬率，Cᵢ
 | 前端框架 | React + TypeScript + Vite | 生態完整、型別安全，build 產出純靜態檔 |
 | 介面 | Tailwind CSS + Radix UI | 快速做出一致介面，元件內建無障礙支援 |
 | 圖表 | Apache ECharts | 圓環圖、走勢圖、長條圖皆支援，行動裝置效能佳 |
-| 資料存取 | Firebase JS SDK（模組化）+ TanStack Query | 按需載入減少檔案大小；快取與重新整理一致 |
-| 離線與安裝 | Firestore 離線快取 + vite-plugin-pwa | 斷網可記帳，可加到主畫面 |
+| 資料存取 | TanStack Query（尚未採用） | 若未來有需要，再統一管理複雜查詢與快取失效 |
+| 離線與安裝 | vite-plugin-pwa（尚未採用） | 可加到主畫面；Firestore IndexedDB 離線快取已使用 |
 | 路由 | Hash Router | GitHub Pages 不支援伺服器端重導 |
 | 測試 | Vitest、Playwright、Firebase Local Emulator Suite | 單元、端對端、安全規則測試 |
 | CI/CD | GitHub Actions → GitHub Pages（workflow 已加入；執行未確認） | 推送即部署靜態網站 |
@@ -291,35 +291,27 @@ XIRR 定義（r 為使所有現金流折現總和為 0 的年化報酬率，Cᵢ
 
 ## Firestore 資料結構與安全規則
 
-目前程式使用登入者專屬的 `users/{uid}` 子集合。所有讀取會載入該使用者的集合，修改時以文件 ID 比對差異後批次寫入。
+目前程式以工作區為資料邊界；使用者可查詢 `memberEmails` 含其已驗證小寫 email 的工作區。修改時以文件 ID 比對差異後批次寫入。舊 `users/{uid}` 子集合只保留擁有者讀寫權限，供一次性遷移使用。
 
 | 集合路徑 | 說明 |
 | --- | --- |
-| `users/{uid}/accounts/{accountId}` | 帳戶 |
-| `users/{uid}/categories/{categoryId}` | 收支分類 |
-| `users/{uid}/transactions/{txId}` | 收支、轉帳、餘額調整 |
-| `users/{uid}/trades/{tradeId}` | 投資交易紀錄 |
-| `users/{uid}/snapshots/{snapshotId}` | 淨值快照 |
-| `users/{uid}/marketPrices/{symbol}` | 使用者手動輸入的報價 |
-| `users/{uid}/settings/app` | 使用者偏好、匯率、目標配置與中繼資料 |
-| `users/{uid}/budgets/{yyyymm}`、`users/{uid}/goals/{goalId}` | 未來功能，尚未使用 |
+| `workspaces/{workspaceId}` | 擁有者 UID、名稱、`memberEmails`、版本與遷移狀態 |
+| `workspaces/{workspaceId}/accounts/{accountId}` | 帳戶 |
+| `workspaces/{workspaceId}/categories/{categoryId}` | 收支分類 |
+| `workspaces/{workspaceId}/transactions/{txId}` | 收支、轉帳、餘額調整 |
+| `workspaces/{workspaceId}/trades/{tradeId}` | 投資交易紀錄 |
+| `workspaces/{workspaceId}/snapshots/{snapshotId}` | 淨值快照 |
+| `workspaces/{workspaceId}/marketPrices/{symbol}` | 使用者手動輸入的報價 |
+| `workspaces/{workspaceId}/settings/app` | 工作區偏好、匯率與目標配置 |
+| `workspaces/{workspaceId}/budgets/{yyyymm}`、`workspaces/{workspaceId}/goals/{goalId}` | 未來功能，尚未使用 |
 
 目前畫面不使用複合查詢，`firestore.indexes.json` 尚無額外索引。交易列表、計算與篩選由前端處理。
 
-`firestore.rules` 的目前規則如下。它限制讀寫僅限已登入且 UID 相符的使用者；正式專案是否已部署此規則，必須在 Firebase Console 確認。規則目前未對每種文件內容做欄位驗證。
+`firestore.rules` 的目前規則限制工作區讀寫僅限 email 已驗證且 email 列於 `memberEmails` 的登入者；只有 `ownerUid` 可變更工作區文件與成員名單。舊 `users/{uid}` 路徑維持 UID 擁有者限制以支援遷移。正式專案是否已部署此規則，必須在 Firebase Console 確認。
 
-```javascript
-rules_version = '2';
-service cloud.firestore {
-  match /databases/{database}/documents {
-    match /users/{uid}/{document=**} {
-      allow read, write: if request.auth != null && request.auth.uid == uid;
-    }
-  }
-}
-```
+完整規則請以儲存庫中的 [`firestore.rules`](firestore.rules) 為準；規則包含已驗證 email 檢查、成員名單授權、擁有者管理限制，以及遷移期間的舊使用者資料路徑。
 
-需在 Emulator 或正式 Firebase 專案驗證：未登入讀寫失敗、使用者不能讀寫其他 UID、本人可讀寫自己的資料。Firestore 規則目前尚未加入欄位層級驗證。
+需在 Emulator 或正式 Firebase 專案驗證：未登入／未驗證 email／非成員讀寫失敗；成員可讀寫工作區資料；非擁有者不能變更成員名單；擁有者可管理成員。移除成員只會阻止後續雲端請求，無法抹除已下載的離線快取或匯出副本。
 
 ## 目標 UI/UX 原則與頁面清單
 
@@ -392,7 +384,6 @@ MVP 開發的 4 個衝刺依序為：登入與記帳 → 帳戶與資產總覽 �
 ## 待決事項
 
 - [ ] 「不要做夢」「不要把細項填入」的解讀是否正確，需回訪填答者確認。
-- [ ] 是否支援家庭共用帳本（影響資料模型與安全規則）。
 - [ ] 美股、基金報價與匯率的資料來源：免費 API 多有授權或頻率限制，需評估。
 - [ ] 是否接受升級 Blaze 方案，以 Cloud Functions 處理報價與彙總統計。
 - [ ] 正式產品名稱，以及使用 `github.io` 子網域或自訂網域。

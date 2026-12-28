@@ -261,10 +261,16 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 }
 
 .topbar-controls,
-.auth-controls {
+.auth-controls,
+.workspace-controls {
   display: flex;
   align-items: center;
   gap: 0.5rem;
+}
+
+.workspace-controls select {
+  max-width: 13rem;
+  min-width: 8rem;
 }
 
 .auth-status {
@@ -276,8 +282,15 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 @media (max-width: 480px) {
   .topbar-controls,
   .auth-controls,
+  .workspace-controls,
   .topbar-actions {
     gap: 0.25rem;
+  }
+
+  .workspace-controls select {
+    max-width: 8rem;
+    min-width: 5rem;
+    font-size: 0.75rem;
   }
 
   .auth-status {

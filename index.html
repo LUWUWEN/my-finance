@@ -23,7 +23,7 @@
         </div>
       </div>
 
-      <nav class="side-nav" id="side-nav">
+      <nav class="side-nav hidden" id="side-nav">
         <a href="#/" data-route="/" class="nav-item">
           <span class="nav-icon" aria-hidden="true">⌂</span>
           <span>首頁總覽</span>
@@ -51,7 +51,7 @@
       </nav>
 
       <div class="sidebar-footer">
-        <p id="sidebar-storage-status" class="privacy-badge">未登入資料僅存本機</p>
+        <p id="sidebar-storage-status" class="privacy-badge">登入後使用 Firestore</p>
       </div>
     </aside>
 
@@ -64,9 +64,10 @@
         </div>
         <div class="topbar-controls">
           <div class="auth-controls">
-            <span id="auth-status" class="auth-status" role="status">本機模式</span>
-            <button type="button" id="auth-button" class="btn btn-sm">Google 登入同步</button>
+            <span id="auth-status" class="auth-status" role="status">尚未登入</span>
+            <button type="button" id="auth-button" class="btn btn-sm">Google 登入</button>
           </div>
+          <div class="workspace-controls hidden" id="workspace-controls"></div>
           <div class="topbar-actions" id="topbar-actions"></div>
         </div>
       </header>
@@ -74,13 +75,13 @@
       <main id="main-content" class="main-content" tabindex="-1"></main>
 
       <footer class="site-footer">
-        <p><strong>隱私與防詐騙提醒：</strong><span id="privacy-storage-status">未登入時，資料僅儲存於此瀏覽器；登入後，資料會同步至您的 Firebase 帳戶。</span>本站無廣告與追蹤程式，不提供下單、轉帳、金流或投資建議，也不會索取銀行／券商密碼或主動聯繫要求匯款。</p>
+        <p><strong>隱私與防詐騙提醒：</strong><span id="privacy-storage-status">請使用已驗證的 Google 帳號登入；只有工作區成員能存取工作區資料。</span>本站無廣告與追蹤程式，不提供下單、轉帳、金流或投資建議，也不會索取銀行／券商密碼或主動聯繫要求匯款。</p>
       </footer>
     </div>
   </div>
 
   <!-- 手機版底部導覽列 -->
-  <nav class="bottom-nav" id="bottom-nav" aria-label="手機版導覽選單">
+  <nav class="bottom-nav hidden" id="bottom-nav" aria-label="手機版導覽選單">
     <a href="#/" data-route="/" class="bottom-nav-item">
       <span class="nav-icon" aria-hidden="true">⌂</span>
       <span class="nav-label">首頁</span>
@@ -104,7 +105,7 @@
   </nav>
 
   <!-- 全域常駐快速記帳按鈕 -->
-  <button type="button" id="fab-add-tx" class="fab" aria-label="快速記帳" title="快速記帳">
+  <button type="button" id="fab-add-tx" class="fab hidden" aria-label="快速記帳" title="快速記帳">
     <span aria-hidden="true">＋</span>
   </button>
 

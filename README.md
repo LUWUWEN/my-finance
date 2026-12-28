@@ -1,6 +1,6 @@
 # WealthNote｜個人資產與財務管理系統
 
-提供台灣個人使用的網頁理財工具，協助記錄收支、整理資產，並檢視資產配置與投資績效。
+提供台灣個人與受邀工作區成員使用的網頁理財工具，協助共同記錄收支、整理資產，並檢視資產配置與投資績效。
 
 ## 網址
 
@@ -24,9 +24,10 @@ GitHub Pages 網址：[https://luwuwen.github.io/my-finance/](https://luwuwen.gi
 - CSS
 - JavaScript
 - Firebase Authentication（Google 登入）與 Cloud Firestore
-- `localStorage`（未登入資料、本機快取及首次登入匯入來源）
+- `localStorage` 僅供舊版本資料一次性遷移；工作區正式資料存於 Firestore
+- Firebase SDK 由官方 CDN 載入，不使用 npm
 
-已登入時，程式會以 Firebase 使用者 UID 作為 Firestore 資料隔離邊界；本機既有資料只會在雲端帳戶為空時，經使用者確認後匯入。雲端已有資料時不會自動合併本機資料。
+登入後，使用者只能查詢其已驗證 email 列於工作區 `memberEmails` 的資料。所有工作區成員都能讀取與編輯帳本；只有建立者能管理成員名單。第一次建立工作區時，若偵測到舊 localStorage 或 `users/{uid}` 資料，會提供遷移選擇；衝突時不會自動合併，來源資料會保留。
 
 ## 在自己的電腦上執行
 
@@ -63,6 +64,8 @@ GitHub Pages 網址：[https://luwuwen.github.io/my-finance/](https://luwuwen.gi
 4. 推送到 `main` 後，`.github/workflows/pages.yml` 會建置並部署靜態網站。部署結果可在 GitHub Actions 的 **Deploy GitHub Pages** 工作流程確認。
 5. 確認 GitHub 儲存庫的 Pages 來源設為 **GitHub Actions**，並在 Actions 設定允許部署 Pages。
 
-Firestore 規則只允許已登入使用者存取 `users/{uid}` 底下且 UID 與本人相符的資料。正式使用前請在 Firebase Console 確認已部署的規則與 Authentication 授權網域；只把專案設定檔放進程式碼不會自動建立或保護資料庫。
+Firestore 規則只允許已驗證 email 且 email 在 `workspaces/{workspaceId}.memberEmails` 的使用者存取工作區；只有 `ownerUid` 可修改成員名單。舊 `users/{uid}` 路徑保留 UID 擁有者限制供遷移使用。正式使用前請在 Firebase Console 確認已部署規則與 Authentication 授權網域；只把專案設定檔放進程式碼不會自動保護資料庫。
 
-未登入時資料只保存在目前瀏覽器。登入後資料會同步至該使用者的 Firestore 路徑；清除瀏覽器資料不會刪除雲端資料。刪除雲端資料請使用應用程式的資料清除功能，並先匯出備份。
+未登入時不能讀寫帳本。Firestore 的 IndexedDB 持久快取可供離線使用；移除成員會阻止後續雲端存取，但不能遠端刪除已下載的快取或匯出副本。刪除整個工作區資料僅限擁有者操作，並會影響所有成員；操作前請先匯出備份。
+
+資料模型與權限流程詳見 [docs/architecture.md](docs/architecture.md)。

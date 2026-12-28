@@ -35,8 +35,14 @@ async function initializeFirebaseServices() {
     signOut: authSdk.signOut,
     collection: firestoreSdk.collection,
     doc: firestoreSdk.doc,
+    query: firestoreSdk.query,
+    where: firestoreSdk.where,
     getDocs: firestoreSdk.getDocs,
     getDoc: firestoreSdk.getDoc,
+    setDoc: firestoreSdk.setDoc,
+    updateDoc: firestoreSdk.updateDoc,
+    serverTimestamp: firestoreSdk.serverTimestamp,
+    onSnapshot: firestoreSdk.onSnapshot,
     writeBatch: firestoreSdk.writeBatch
   };
 }

@@ -1,6 +1,94 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    function hasVerifiedEmail() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email is string;
+    }
+
+    function callerEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    function hasMemberEmail(memberEmails) {
+      return hasVerifiedEmail()
+        && memberEmails is list
+        && callerEmail() in memberEmails;
+    }
+
+    function workspacePath(workspaceId) {
+      return /databases/$(database)/documents/workspaces/$(workspaceId);
+    }
+
+    function isWorkspaceMember(workspaceId) {
+      return hasVerifiedEmail()
+        && exists(workspacePath(workspaceId))
+        && hasMemberEmail(get(workspacePath(workspaceId)).data.memberEmails);
+    }
+
+    match /workspaces/{workspaceId} {
+      allow get, list: if hasMemberEmail(resource.data.memberEmails);
+
+      allow create: if hasVerifiedEmail()
+        && request.resource.data.keys().hasOnly([
+          'name',
+          'ownerUid',
+          'memberEmails',
+          'schemaVersion',
+          'migrationStatus',
+          'migrationSource',
+          'createdAt',
+          'updatedAt'
+        ])
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 80
+        && request.resource.data.memberEmails is list
+        && request.resource.data.memberEmails.size() > 0
+        && request.resource.data.memberEmails.size() <= 100
+        && hasMemberEmail(request.resource.data.memberEmails)
+        && request.resource.data.schemaVersion is int
+        && request.resource.data.migrationStatus in ['pending', 'complete'];
+
+      allow update: if isWorkspaceMember(workspaceId)
+        && resource.data.ownerUid == request.auth.uid
+        && request.resource.data.ownerUid == resource.data.ownerUid
+        && request.resource.data.keys().hasOnly([
+          'name',
+          'ownerUid',
+          'memberEmails',
+          'schemaVersion',
+          'migrationStatus',
+          'migrationSource',
+          'createdAt',
+          'updatedAt'
+        ])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 80
+        && request.resource.data.memberEmails is list
+        && request.resource.data.memberEmails.size() > 0
+        && request.resource.data.memberEmails.size() <= 100
+        && hasMemberEmail(request.resource.data.memberEmails)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'name',
+          'memberEmails',
+          'migrationStatus',
+          'migrationSource',
+          'updatedAt'
+        ]);
+
+      allow delete: if hasVerifiedEmail()
+        && resource.data.ownerUid == request.auth.uid;
+
+      match /{collectionName}/{documentId} {
+        allow read, write: if isWorkspaceMember(workspaceId);
+      }
+    }
+
+    // Keep legacy owner-only documents readable during one-time migration.
     match /users/{uid}/{document=**} {
       allow read, write: if request.auth != null && request.auth.uid == uid;
     }

@@ -1024,33 +1024,39 @@
     };
   }
 
-  function loadState(storageKey = STORAGE_KEY) {
+  function readLegacyLocalState(storageKey) {
     try {
       let raw = localStorage.getItem(storageKey);
       if (!raw && storageKey === STORAGE_KEY) {
         raw = localStorage.getItem(LEGACY_STORAGE_KEY);
       }
-      if (!raw) return createEmptyState();
+      if (!raw) return null;
       const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== 'object') return createEmptyState();
+      if (!parsed || typeof parsed !== 'object') {
+        throw new Error(`本機舊資料格式無效：${storageKey}`);
+      }
       return normalizeState(parsed);
     } catch (error) {
-      console.error('讀取本機資料失敗。', error);
-      showToast('無法讀取本機資料，請先保留瀏覽器資料並檢查備份。');
-      return createEmptyState();
+      console.error('讀取本機舊資料失敗。', error);
+      throw error;
     }
   }
 
-  let activeStorageKey = STORAGE_KEY;
-  let state = loadState();
+  let state = createEmptyState();
   let firebaseServices = null;
   let firebaseAuth = null;
   let firestoreDb = null;
   let currentUser = null;
+  let workspaces = [];
+  let activeWorkspace = null;
+  let activeWorkspaceId = null;
+  let workspaceUnsubscribe = null;
+  let workspaceLoadError = null;
   let cloudReady = false;
   let authLoading = false;
   let authStateVersion = 0;
   const cloudBaselines = new Map();
+  const cloudSyncQueues = new Map();
   const ui = {
     route: '/',
     trendRange: '6M',
@@ -1066,12 +1072,30 @@
 
   const CLOUD_COLLECTIONS = ['categories', 'accounts', 'transactions', 'trades', 'snapshots', 'marketPrices'];
 
-  function userStorageKey(uid) {
-    return `${USER_STORAGE_PREFIX}${encodeURIComponent(uid)}`;
+  function normalizeEmail(email) {
+    return String(email || '').trim().toLowerCase();
   }
 
-  function userCollection(uid, name) {
+  function workspaceCollection(workspaceId, name) {
+    return firebaseServices.collection(firestoreDb, 'workspaces', workspaceId, name);
+  }
+
+  function legacyUserCollection(uid, name) {
     return firebaseServices.collection(firestoreDb, 'users', uid, name);
+  }
+
+  function readLegacyLocalCandidates(uid) {
+    const userState = readLegacyLocalState(`${USER_STORAGE_PREFIX}${encodeURIComponent(uid)}`);
+    const anonymousState = readLegacyLocalState(STORAGE_KEY);
+    if (userState && anonymousState && hasLocalData(userState) && hasLocalData(anonymousState)
+      && !statesAreEqual(userState, anonymousState)) {
+      return window.confirm('找到兩份內容不同的舊本機資料。按「確定」採用登入帳戶快取；按「取消」採用未登入資料。來源資料都會保留，不會自動合併。')
+        ? userState
+        : anonymousState;
+    }
+    if (userState && hasLocalData(userState)) return userState;
+    if (anonymousState && hasLocalData(anonymousState)) return anonymousState;
+    return userState || anonymousState || createEmptyState();
   }
 
   function cloudMapFor(stateValue, collectionName) {
@@ -1101,11 +1125,11 @@
     };
   }
 
-  async function loadCloudState(uid) {
+  async function loadCloudState(collectionForState, settingsRef) {
     const emptyState = createEmptyState();
     const snapshots = await Promise.all([
-      ...CLOUD_COLLECTIONS.map((name) => firebaseServices.getDocs(userCollection(uid, name))),
-      firebaseServices.getDoc(firebaseServices.doc(firestoreDb, 'users', uid, 'settings', 'app'))
+      ...CLOUD_COLLECTIONS.map((name) => firebaseServices.getDocs(collectionForState(name))),
+      firebaseServices.getDoc(settingsRef)
     ]);
     let hasCloudData = false;
 
@@ -1137,6 +1161,20 @@
     }
 
     return { state: normalizeState(emptyState), hasCloudData };
+  }
+
+  function loadWorkspaceState(workspaceId) {
+    return loadCloudState(
+      (name) => workspaceCollection(workspaceId, name),
+      firebaseServices.doc(firestoreDb, 'workspaces', workspaceId, 'settings', 'app')
+    );
+  }
+
+  function loadLegacyUserState(uid) {
+    return loadCloudState(
+      (name) => legacyUserCollection(uid, name),
+      firebaseServices.doc(firestoreDb, 'users', uid, 'settings', 'app')
+    );
   }
 
   function hasLocalData(stateValue) {
@@ -1182,8 +1220,8 @@
     return stableStringify(canonicalize(left)) === stableStringify(canonicalize(right));
   }
 
-  function syncStateToCloud(uid, nextState) {
-    const previousState = cloudBaselines.get(uid) || createEmptyState();
+  async function syncStateToCloud(workspaceId, nextState) {
+    const previousState = cloudBaselines.get(workspaceId) || createEmptyState();
     const operations = [];
 
     for (const name of CLOUD_COLLECTIONS) {
@@ -1191,7 +1229,7 @@
       const next = cloudMapFor(nextState, name);
       const recordIds = new Set([...previous.keys(), ...next.keys()]);
       for (const id of recordIds) {
-        const ref = firebaseServices.doc(userCollection(uid, name), encodeURIComponent(id));
+        const ref = firebaseServices.doc(workspaceCollection(workspaceId, name), encodeURIComponent(id));
         if (!next.has(id)) {
           operations.push({ type: 'delete', ref });
         } else if (!previous.has(id) || stableStringify(previous.get(id)) !== stableStringify(next.get(id))) {
@@ -1205,12 +1243,11 @@
     if (stableStringify(previousSettings) !== stableStringify(nextSettings)) {
       operations.push({
         type: 'set',
-        ref: firebaseServices.doc(firestoreDb, 'users', uid, 'settings', 'app'),
+        ref: firebaseServices.doc(firestoreDb, 'workspaces', workspaceId, 'settings', 'app'),
         data: nextSettings
       });
     }
 
-    const commits = [];
     for (let offset = 0; offset < operations.length; offset += 450) {
       const batch = firebaseServices.writeBatch(firestoreDb);
       const chunk = operations.slice(offset, offset + 450);
@@ -1218,34 +1255,60 @@
         if (operation.type === 'delete') batch.delete(operation.ref);
         else batch.set(operation.ref, operation.data);
       }
-      commits.push(batch.commit());
+      await batch.commit();
     }
 
-    cloudBaselines.set(uid, nextState);
-    return Promise.all(commits);
+    cloudBaselines.set(workspaceId, nextState);
   }
 
   function queueCloudSync() {
-    if (!currentUser || !cloudReady) return;
-    const uid = currentUser.uid;
+    if (!currentUser || !activeWorkspaceId || !cloudReady) return;
+    const workspaceId = activeWorkspaceId;
     const stateSnapshot = JSON.parse(JSON.stringify(state));
-    try {
-      syncStateToCloud(uid, stateSnapshot).catch((error) => {
-        console.error('Firebase 雲端同步失敗。', error);
-        if (currentUser && currentUser.uid === uid) {
-          cloudReady = false;
-          updateAuthControls();
-        }
-        showToast(`雲端同步失敗（${error.code || 'unknown'}）；本機資料仍保留，請檢查 Firestore 規則與網路。`);
-      });
-    } catch (error) {
-      console.error('Firebase 雲端同步無法排入佇列。', error);
-      if (currentUser && currentUser.uid === uid) {
+    const runSync = () => syncStateToCloud(workspaceId, stateSnapshot);
+    const previous = cloudSyncQueues.get(workspaceId);
+    const queuedSync = previous ? previous.then(runSync, runSync) : runSync();
+    cloudSyncQueues.set(workspaceId, queuedSync);
+    queuedSync.catch((error) => {
+      console.error('Firebase 雲端同步失敗。', error);
+      if (currentUser && activeWorkspaceId === workspaceId) {
         cloudReady = false;
         updateAuthControls();
+        renderCurrentRoute();
       }
-      showToast(`雲端同步失敗（${error.code || 'unknown'}）；本機資料仍保留。`);
-    }
+      showToast(`工作區同步失敗（${error.code || 'unknown'}）；Firestore 快取仍保留，請檢查權限與網路。`);
+    }).finally(() => {
+      if (cloudSyncQueues.get(workspaceId) === queuedSync) cloudSyncQueues.delete(workspaceId);
+    });
+  }
+
+  function updateWorkspaceControls() {
+    const controls = document.getElementById('workspace-controls');
+    if (!controls) return;
+    clearAndRender(controls);
+    controls.classList.toggle('hidden', !currentUser || authLoading || workspaces.length === 0);
+    if (!currentUser || authLoading || workspaces.length === 0) return;
+
+    const workspaceSelect = el('select', {
+      id: 'workspace-select',
+      'aria-label': '切換財務工作區'
+    }, ...workspaces.map((workspace) =>
+      el('option', {
+        value: workspace.id,
+        selected: workspace.id === activeWorkspaceId,
+        text: workspace.name || '未命名工作區'
+      })
+    ));
+    workspaceSelect.addEventListener('change', () => {
+      const selected = workspaces.find((workspace) => workspace.id === workspaceSelect.value);
+      if (selected) activateWorkspace(selected);
+    });
+    controls.appendChild(workspaceSelect);
+    controls.appendChild(el('button', {
+      type: 'button',
+      class: 'btn btn-sm',
+      onClick: openCreateWorkspaceModal
+    }, '＋ 工作區'));
   }
 
   function updateAuthControls() {
@@ -1255,109 +1318,150 @@
     const sidebarStatus = document.getElementById('sidebar-storage-status');
     if (!button || !status || !privacyStatus || !sidebarStatus) return;
 
+    const authenticated = Boolean(currentUser);
+    for (const id of ['side-nav', 'bottom-nav', 'fab-add-tx']) {
+      const element = document.getElementById(id);
+      if (element) element.classList.toggle('hidden', !cloudReady);
+    }
+
     if (!firebaseAuth) {
-      status.textContent = '本機模式';
+      status.textContent = 'Firebase 無法使用';
       button.textContent = 'Firebase 無法使用';
       button.disabled = true;
-      privacyStatus.textContent = '資料僅儲存於此瀏覽器；Firebase 連線目前不可用。';
-      sidebarStatus.textContent = '本機模式 · Firebase 不可用';
-    } else if (currentUser && cloudReady) {
-      status.textContent = '已登入，雲端同步開啟';
-      button.textContent = '登出';
-      button.disabled = false;
-      privacyStatus.textContent = '資料儲存於此瀏覽器，並同步至登入者的私人 Firebase 帳戶。';
-      sidebarStatus.textContent = '已登入 · 私人雲端同步';
+      privacyStatus.textContent = '目前無法連線 Firebase；登入後才能存取工作區資料。';
+      sidebarStatus.textContent = 'Firebase 暫不可用';
     } else if (authLoading) {
       status.textContent = '正在連線至雲端';
       button.textContent = '載入中…';
       button.disabled = true;
-      privacyStatus.textContent = '正在載入 Firebase 帳戶資料；請勿關閉此頁。';
-      sidebarStatus.textContent = '正在載入雲端資料';
-    } else if (currentUser) {
-      status.textContent = '雲端尚未連線';
-      button.textContent = '重試雲端同步';
+      privacyStatus.textContent = '正在載入 Google 帳號可存取的工作區。';
+      sidebarStatus.textContent = '正在載入工作區';
+    } else if (authenticated && !currentUser.emailVerified) {
+      status.textContent = 'Google email 尚未驗證';
+      button.textContent = '登出';
       button.disabled = false;
-      privacyStatus.textContent = '雲端尚未連線；變更暫存於此瀏覽器，尚未同步。';
-      sidebarStatus.textContent = '雲端同步尚未完成';
+      privacyStatus.textContent = '請使用已驗證 email 的 Google 帳號，才能存取工作區。';
+      sidebarStatus.textContent = '需要已驗證 email';
+    } else if (authenticated && cloudReady) {
+      status.textContent = '工作區已連線';
+      button.textContent = '登出';
+      button.disabled = false;
+      privacyStatus.textContent = '目前工作區資料儲存於 Firestore；工作區成員皆可依權限讀寫。';
+      sidebarStatus.textContent = 'Firestore 工作區';
+    } else if (authenticated) {
+      status.textContent = workspaces.length ? '工作區未載入' : '尚無工作區';
+      button.textContent = '登出';
+      button.disabled = false;
+      privacyStatus.textContent = '請選擇、建立或加入工作區後使用。';
+      sidebarStatus.textContent = '尚未載入工作區';
     } else {
-      status.textContent = '本機模式';
-      button.textContent = 'Google 登入同步';
+      status.textContent = '尚未登入';
+      button.textContent = 'Google 登入';
       button.disabled = false;
-      privacyStatus.textContent = '未登入時，資料僅儲存於此瀏覽器；登入後可同步至私人 Firebase 帳戶。';
-      sidebarStatus.textContent = '未登入資料僅存本機';
+      privacyStatus.textContent = '請使用已驗證的 Google 帳號登入，資料將存入 Firestore 工作區。';
+      sidebarStatus.textContent = '登入後使用 Firestore';
     }
+    updateWorkspaceControls();
   }
 
-  async function activateFirebaseUser(user) {
-    const version = ++authStateVersion;
-    currentUser = user;
-    cloudReady = false;
-    authLoading = Boolean(user);
+  async function resolveLegacyMigrationState(user) {
+    const localState = readLegacyLocalCandidates(user.uid);
+    const localHasData = hasLocalData(localState);
+    const cloudResult = await loadLegacyUserState(user.uid);
+    let migratedState = cloudResult.state;
+    let migrationSource = cloudResult.hasCloudData ? 'users-path' : '';
 
-    if (!user) {
-      activeStorageKey = STORAGE_KEY;
-      state = loadState(STORAGE_KEY);
-      applyThemeSettings();
-      authLoading = false;
-      updateAuthControls();
-      renderCurrentRoute();
-      return;
+    if (localHasData && cloudResult.hasCloudData && !statesAreEqual(localState, cloudResult.state)) {
+      const useLocal = window.confirm('本機舊資料與舊 Firebase 帳戶資料不同。按「確定」採用本機資料；按「取消」採用舊 Firebase 資料。兩份來源都會保留，不會自動合併。');
+      if (useLocal) {
+        migratedState = localState;
+        migrationSource = 'localStorage';
+      }
+    } else if (localHasData) {
+      migratedState = localState;
+      migrationSource = 'localStorage';
     }
 
-    const anonymousState = loadState(STORAGE_KEY);
-    activeStorageKey = userStorageKey(user.uid);
-    const cachedUserState = loadState(activeStorageKey);
-    state = cachedUserState;
+    return {
+      state: migratedState,
+      hasSources: localHasData || cloudResult.hasCloudData,
+      source: migrationSource || 'empty'
+    };
+  }
+
+  async function finishWorkspaceMigration(workspace, migrationState) {
+    const workspaceId = workspace.id;
+    const existing = await loadWorkspaceState(workspaceId);
+    cloudBaselines.set(workspaceId, existing.state);
+    await syncStateToCloud(workspaceId, migrationState.state);
+    await firebaseServices.updateDoc(
+      firebaseServices.doc(firestoreDb, 'workspaces', workspaceId),
+      { migrationStatus: 'complete', updatedAt: firebaseServices.serverTimestamp() }
+    );
+    workspace.migrationStatus = 'complete';
+    workspace.migrationSource = migrationState.source;
+    state = migrationState.state;
+  }
+
+  async function activateWorkspace(workspace, version = ++authStateVersion, pendingMigrationState = null) {
+    if (workspaceUnsubscribe) {
+      workspaceUnsubscribe();
+      workspaceUnsubscribe = null;
+    }
+    activeWorkspace = workspace;
+    activeWorkspaceId = workspace.id;
+    cloudReady = false;
+    authLoading = true;
+    workspaceLoadError = null;
+    state = createEmptyState();
     applyThemeSettings();
     updateAuthControls();
     renderCurrentRoute();
 
     try {
-      const cloudResult = await loadCloudState(user.uid);
+      if (workspace.migrationStatus === 'pending') {
+        if (workspace.ownerUid !== currentUser.uid) {
+          throw new Error('工作區資料遷移尚未完成，請由擁有者重新登入並完成遷移。');
+        }
+        const migrationState = pendingMigrationState || await resolveLegacyMigrationState(currentUser);
+        await finishWorkspaceMigration(workspace, migrationState);
+      }
+      const cloudResult = await loadWorkspaceState(workspace.id);
       if (version !== authStateVersion) return;
 
-      cloudBaselines.set(user.uid, cloudResult.state);
-      if (!cloudResult.hasCloudData) {
-        const localCandidate = hasLocalData(anonymousState) ? anonymousState : cachedUserState;
-        if (hasLocalData(localCandidate) && window.confirm('此 Firebase 帳戶目前沒有雲端資料。要將本機資料匯入此帳戶嗎？選擇「取消」會使用空白雲端資料；本機資料仍保留。')) {
-          state = localCandidate;
-          cloudReady = true;
-          saveState(true);
-        } else {
-          state = cloudResult.state;
-          cloudReady = true;
-          saveState(true);
-        }
-      } else {
-        if (hasLocalData(cachedUserState) && !statesAreEqual(cachedUserState, cloudResult.state)) {
-          const backupKey = `${activeStorageKey}_conflict_${Date.now()}`;
-          localStorage.setItem(backupKey, JSON.stringify(cachedUserState));
-          const useCloud = window.confirm('此瀏覽器的登入帳戶快取與雲端資料不同。快取已另存於本機，且不會自動合併。要改用雲端資料嗎？選「取消」會保留本機快取，請先從設定頁匯出備份。');
-          if (useCloud) {
-            state = cloudResult.state;
-            cloudReady = true;
-            saveState(true);
-            showToast('已採用雲端資料；衝突快取仍保留於此瀏覽器。');
-          } else {
-            state = cachedUserState;
-            cloudReady = false;
-            showToast('未覆蓋本機資料；請先匯出備份，再按「重試雲端同步」。');
+      cloudBaselines.set(workspace.id, cloudResult.state);
+      state = cloudResult.state;
+      cloudReady = true;
+      workspaceUnsubscribe = firebaseServices.onSnapshot(
+        firebaseServices.doc(firestoreDb, 'workspaces', workspace.id),
+        (snapshot) => {
+          if (activeWorkspaceId !== workspace.id) return;
+          const memberEmails = snapshot.exists() ? snapshot.data().memberEmails : [];
+          if (!Array.isArray(memberEmails) || !memberEmails.includes(normalizeEmail(currentUser.email))) {
+            revokeWorkspaceAccess(workspace.id);
+            return;
           }
-        } else {
-          state = cloudResult.state;
-          cloudReady = true;
-          saveState(true);
+          activeWorkspace = { ...snapshot.data(), id: workspace.id };
+          workspaces = workspaces.map((item) => item.id === workspace.id ? activeWorkspace : item);
+          updateWorkspaceControls();
+          if (ui.route === '/settings') renderCurrentRoute();
+        },
+        (error) => {
+          console.error('工作區成員權限監聽失敗。', error);
+          if (error.code === 'permission-denied') revokeWorkspaceAccess(workspace.id);
         }
-        if (hasLocalData(anonymousState)) {
-          showToast('本機未登入資料仍保留，未自動合併至雲端。');
-        }
+      );
+      const todayKey = dateKeyCompact(todayStr());
+      if (!state.snapshots[todayKey] && (state.accounts.length > 0 || state.trades.length > 0)) {
+        recordDailySnapshot(true);
       }
     } catch (error) {
       if (version !== authStateVersion) return;
-      console.error('載入 Firebase 雲端資料失敗。', error);
-      state = cachedUserState;
+      console.error('載入工作區資料失敗。', error);
+      workspaceLoadError = error;
       cloudReady = false;
-      showToast(`雲端資料載入失敗（${error.code || 'unknown'}）；本機快取仍保留，請檢查 Firebase 設定及 Firestore 規則。`);
+      state = createEmptyState();
+      showToast(`工作區載入失敗（${error.code || 'unknown'}）；未切換成本機資料。`);
     }
 
     if (version === authStateVersion) {
@@ -1366,6 +1470,168 @@
       updateAuthControls();
       renderCurrentRoute();
     }
+  }
+
+  function revokeWorkspaceAccess(workspaceId) {
+    if (activeWorkspaceId !== workspaceId) return;
+    if (workspaceUnsubscribe) workspaceUnsubscribe();
+    workspaceUnsubscribe = null;
+    workspaces = workspaces.filter((workspace) => workspace.id !== workspaceId);
+    activeWorkspace = null;
+    activeWorkspaceId = null;
+    cloudReady = false;
+    state = createEmptyState();
+    workspaceLoadError = new Error('此帳號已不在工作區成員名單中。');
+    closeModal();
+    updateAuthControls();
+    renderCurrentRoute();
+    showToast('此帳號已無工作區存取權限。已載入的離線副本無法遠端移除。');
+  }
+
+  async function activateFirebaseUser(user) {
+    const version = ++authStateVersion;
+    if (workspaceUnsubscribe) workspaceUnsubscribe();
+    workspaceUnsubscribe = null;
+    currentUser = user;
+    workspaces = [];
+    activeWorkspace = null;
+    activeWorkspaceId = null;
+    cloudReady = false;
+    authLoading = Boolean(user);
+    workspaceLoadError = null;
+    state = createEmptyState();
+
+    if (!user) {
+      applyThemeSettings();
+      authLoading = false;
+      updateAuthControls();
+      renderCurrentRoute();
+      return;
+    }
+
+    applyThemeSettings();
+    updateAuthControls();
+    renderCurrentRoute();
+    try {
+      if (!user.emailVerified || !normalizeEmail(user.email)) {
+        throw new Error('請使用已驗證 email 的 Google 帳號登入。');
+      }
+      const email = normalizeEmail(user.email);
+      const result = await firebaseServices.getDocs(firebaseServices.query(
+        firebaseServices.collection(firestoreDb, 'workspaces'),
+        firebaseServices.where('memberEmails', 'array-contains', email)
+      ));
+      if (version !== authStateVersion) return;
+      workspaces = result.docs
+        .map((document) => ({ ...document.data(), id: document.id }))
+        .sort((left, right) => String(left.name || '').localeCompare(String(right.name || '')));
+      if (workspaces.length > 0) {
+        const selected = workspaces.find((workspace) => workspace.id === activeWorkspaceId) || workspaces[0];
+        await activateWorkspace(selected, version);
+        return;
+      }
+    } catch (error) {
+      if (version !== authStateVersion) return;
+      workspaceLoadError = error;
+      console.error('載入可存取工作區失敗。', error);
+      showToast(`工作區清單載入失敗（${error.code || 'unknown'}）。`);
+    }
+    if (version === authStateVersion) {
+      authLoading = false;
+      applyThemeSettings();
+      updateAuthControls();
+      renderCurrentRoute();
+    }
+  }
+
+  function openCreateWorkspaceModal() {
+    const nameInput = el('input', {
+      type: 'text',
+      required: true,
+      maxlength: '80',
+      placeholder: '例如：家庭財務工作區'
+    });
+    const form = el('form', { class: 'form-stack' },
+      el('div', { class: 'field' },
+        el('label', { text: '工作區名稱' }),
+        nameInput
+      ),
+      el('p', { class: 'text-sm text-muted', text: '如果此 Google 帳號有舊本機或個人雲端資料，建立時會先提供遷移選擇；舊資料來源會保留。' }),
+      el('div', { class: 'btn-row', style: { justifyContent: 'flex-end' } },
+        el('button', { type: 'button', class: 'btn', onClick: closeModal }, '取消'),
+        el('button', { type: 'submit', class: 'btn btn-primary' }, '建立')
+      )
+    );
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const name = nameInput.value.trim();
+      if (!name) return;
+      closeModal();
+      createWorkspace(name);
+    });
+    openModal('建立財務工作區', form, () => nameInput.focus());
+  }
+
+  async function createWorkspace(name) {
+    if (!currentUser || !currentUser.emailVerified || authLoading) return;
+    if (!name || !name.trim()) return;
+
+    const version = ++authStateVersion;
+    authLoading = true;
+    updateAuthControls();
+    renderCurrentRoute();
+    try {
+      const alreadyOwnsWorkspace = workspaces.some((workspace) => workspace.ownerUid === currentUser.uid);
+      const migrationState = alreadyOwnsWorkspace
+        ? { state: createEmptyState(), hasSources: false, source: 'empty' }
+        : await resolveLegacyMigrationState(currentUser);
+      const email = normalizeEmail(currentUser.email);
+      const workspaceRef = firebaseServices.doc(firebaseServices.collection(firestoreDb, 'workspaces'));
+      const workspace = {
+        name: name.trim(),
+        ownerUid: currentUser.uid,
+        memberEmails: [email],
+        schemaVersion: SCHEMA_VERSION,
+        migrationStatus: migrationState.hasSources ? 'pending' : 'complete',
+        migrationSource: migrationState.source,
+        createdAt: firebaseServices.serverTimestamp(),
+        updatedAt: firebaseServices.serverTimestamp()
+      };
+      await firebaseServices.setDoc(workspaceRef, workspace);
+      const workspaceWithId = { ...workspace, id: workspaceRef.id };
+      workspaces = [...workspaces, workspaceWithId];
+      await activateWorkspace(workspaceWithId, version, migrationState);
+    } catch (error) {
+      if (version !== authStateVersion) return;
+      console.error('建立工作區失敗。', error);
+      workspaceLoadError = error;
+      authLoading = false;
+      updateAuthControls();
+      renderCurrentRoute();
+      showToast(`建立或遷移工作區失敗（${error.code || 'unknown'}）；舊資料來源仍保留。`);
+    }
+  }
+
+  function isWorkspaceOwner() {
+    return Boolean(currentUser && activeWorkspace && activeWorkspace.ownerUid === currentUser.uid);
+  }
+
+  async function updateWorkspaceMembers(nextEmails) {
+    if (!isWorkspaceOwner() || !activeWorkspaceId) {
+      throw new Error('只有工作區擁有者可以管理成員。');
+    }
+    const normalized = [...new Set(nextEmails.map(normalizeEmail).filter(Boolean))];
+    if (!normalized.includes(normalizeEmail(currentUser.email))) {
+      throw new Error('工作區擁有者必須保留在成員名單中。');
+    }
+    await firebaseServices.updateDoc(
+      firebaseServices.doc(firestoreDb, 'workspaces', activeWorkspaceId),
+      { memberEmails: normalized, updatedAt: firebaseServices.serverTimestamp() }
+    );
+    activeWorkspace = { ...activeWorkspace, memberEmails: normalized };
+    workspaces = workspaces.map((workspace) => workspace.id === activeWorkspaceId ? activeWorkspace : workspace);
+    updateWorkspaceControls();
+    renderCurrentRoute();
   }
 
   function initializeFirebase() {
@@ -1407,10 +1673,8 @@
   async function handleAuthButton() {
     if (!firebaseAuth) return;
     try {
-      if (currentUser && cloudReady) {
+      if (currentUser) {
         await firebaseServices.signOut(firebaseAuth);
-      } else if (currentUser) {
-        await activateFirebaseUser(currentUser);
       } else {
         const provider = new firebaseServices.GoogleAuthProvider();
         await firebaseServices.signInWithPopup(firebaseAuth, provider);
@@ -1422,13 +1686,12 @@
   }
 
   function saveState(skipSnapshot = false) {
+    if (!currentUser || !activeWorkspaceId || !cloudReady) {
+      showToast('請先登入並載入可存取的 Firestore 工作區。');
+      return;
+    }
     if (!skipSnapshot) {
       recordDailySnapshot(false);
-    }
-    try {
-      localStorage.setItem(activeStorageKey, JSON.stringify(state));
-    } catch (err) {
-      showToast('儲存失敗：瀏覽器儲存空間可能已滿，建議先匯出備份。');
     }
     queueCloudSync();
   }
@@ -3520,6 +3783,82 @@
       catList
     );
 
+    const memberList = el('div', { class: 'list' },
+      ...(activeWorkspace.memberEmails || []).map((email) =>
+        el('div', { class: 'list-row' },
+          el('span', { class: 'list-row-title', text: email }),
+          isWorkspaceOwner() && email !== normalizeEmail(currentUser.email)
+            ? el('button', {
+                type: 'button',
+                class: 'btn btn-sm btn-ghost text-loss',
+                onClick: async () => {
+                  try {
+                    await updateWorkspaceMembers(activeWorkspace.memberEmails.filter((member) => member !== email));
+                    showToast('已移除工作區成員；其後續雲端存取將被拒絕。');
+                  } catch (error) {
+                    console.error('移除工作區成員失敗。', error);
+                    showToast(`移除成員失敗（${error.code || 'unknown'}）。`);
+                  }
+                }
+              }, '移除')
+            : null
+        )
+      )
+    );
+    const memberForm = el('form', { class: 'form-row' });
+    const memberEmailInput = el('input', {
+      type: 'email',
+      required: true,
+      placeholder: 'member@example.com',
+      'aria-label': '要加入的 Google 帳號 email'
+    });
+    const addMemberButton = el('button', {
+      type: 'submit',
+      class: 'btn btn-sm btn-primary'
+    }, '加入成員');
+    memberForm.append(
+      el('div', { class: 'field', style: { flex: '1 1 260px' } },
+        el('label', { text: 'Google 帳號 email' }),
+        memberEmailInput
+      ),
+      addMemberButton
+    );
+    memberForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const email = normalizeEmail(memberEmailInput.value);
+      if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        showToast('請輸入有效的 email。');
+        return;
+      }
+      if ((activeWorkspace.memberEmails || []).includes(email)) {
+        showToast('此 email 已在工作區成員名單中。');
+        return;
+      }
+      if ((activeWorkspace.memberEmails || []).length >= 100) {
+        showToast('工作區成員數已達上限（100 人）。');
+        return;
+      }
+      addMemberButton.disabled = true;
+      try {
+        await updateWorkspaceMembers([...activeWorkspace.memberEmails, email]);
+        showToast('已加入成員。該使用者以已驗證的 Google 帳號登入後即可存取。');
+      } catch (error) {
+        console.error('加入工作區成員失敗。', error);
+        showToast(`加入成員失敗（${error.code || 'unknown'}）。`);
+      } finally {
+        addMemberButton.disabled = false;
+      }
+    });
+    const membersCard = el('section', { class: 'card' },
+      el('div', { class: 'card-header' },
+        el('h2', { class: 'card-title', text: '工作區成員' }),
+        el('span', { class: 'text-xs text-subtle', text: '只有擁有者能管理名單' })
+      ),
+      el('p', { class: 'text-sm text-muted', text: '成員使用已驗證的 Google 帳號 email；所有成員可讀取及編輯本工作區帳本。移除成員會阻止後續雲端存取，但無法收回已下載或匯出的副本。' }),
+      memberList,
+      isWorkspaceOwner() ? memberForm : null
+    );
+
     // 4. 資料匯出、匯入、清除
     const fileInput = el('input', { type: 'file', accept: '.json,application/json', class: 'hidden', id: 'import-json-input' });
     fileInput.addEventListener('change', () => {
@@ -3533,9 +3872,9 @@
             showToast('匯入失敗：JSON 檔案格式不符。');
             return;
           }
-          const importScope = currentUser && cloudReady
-            ? '此瀏覽器快取與目前 Firebase 帳戶的雲端資料'
-            : '目前瀏覽器中的資料';
+          const importScope = activeWorkspace
+            ? `目前工作區「${activeWorkspace.name}」的共享資料`
+            : '目前工作區資料';
           showConfirmModal('匯入備份資料', `匯入將會覆蓋${importScope}，確定繼續嗎？`, '確定覆蓋匯入', () => {
             state = normalizeState(parsed);
             saveState(true);
@@ -3566,7 +3905,7 @@
           type: 'button',
           class: 'btn btn-sm',
           onClick: () => {
-            showConfirmModal('載入示範資料', '這將覆蓋目前資料並載入一組清楚標記的示範資料，確定要繼續嗎？', '載入示範資料', () => {
+            showConfirmModal('載入示範資料', '這將覆蓋目前工作區的共享資料，所有成員都會看到示範資料，確定要繼續嗎？', '載入示範資料', () => {
               state = createDemoData();
               applyThemeSettings();
               saveState();
@@ -3578,36 +3917,33 @@
         el('button', {
           type: 'button',
           class: 'btn btn-sm btn-danger',
+          disabled: !isWorkspaceOwner(),
           onClick: () => {
-            showConfirmModal('一鍵刪除全部資料', '此動作會永久清除目前瀏覽器資料；若已登入，也會刪除此 Firebase 帳戶的雲端資料。此動作無法復原，請先匯出備份。確定繼續嗎？', '我確定要全部刪除', () => {
-              showConfirmModal('再次確認刪除', '請再次確認：刪除後若無備份 JSON 檔，所有資料將無法救回。', '立即清除', () => {
-                localStorage.removeItem(activeStorageKey);
-                if (activeStorageKey === STORAGE_KEY) {
-                  localStorage.removeItem(LEGACY_STORAGE_KEY);
-                }
+            showConfirmModal('清除整個工作區資料', '此動作會清除目前工作區的帳戶、分類、交易、投資與設定資料，所有成員都會受影響；不會刪除工作區成員名單或舊資料來源。請先匯出備份。確定繼續嗎？', '清除工作區資料', () => {
+              showConfirmModal('再次確認清除', '請再次確認：整個工作區的雲端資料將被清除，且所有成員都會失去該資料。', '立即清除', () => {
                 state = createEmptyState();
                 applyThemeSettings();
                 saveState(true);
                 renderCurrentRoute();
-                showToast('已要求刪除目前資料；雲端刪除結果以同步狀態為準。');
+                showToast('已要求清除工作區資料；請確認雲端同步狀態。');
               });
             });
           }
-        }, '一鍵刪除全部資料')
+        }, isWorkspaceOwner() ? '清除整個工作區資料' : '僅工作區擁有者可清除全部資料')
       )
     );
 
     const privacyCard = el('section', { class: 'card' },
       el('div', { class: 'card-header' }, el('h2', { class: 'card-title', text: '隱私保護與系統聲明' })),
       el('div', { class: 'stack-sm text-sm text-muted' },
-        el('p', { style: { margin: 0 }, text: '• 未登入時資料只保存在此瀏覽器；登入 Google 後會同步至該帳戶的 Firestore 使用者資料路徑。不同登入帳戶的資料分開儲存。' }),
+        el('p', { style: { margin: 0 }, text: '• 工作區資料以 Firestore 為正式來源；只有已驗證且列於 memberEmails 的 Google 帳號能存取。Firestore 離線快取可能暫存已下載資料。' }),
         el('p', { style: { margin: 0 }, text: '• 無廣告與無追蹤：本站不含廣告 SDK、導購連結或第三方分析追蹤腳本。' }),
         el('p', { style: { margin: 0 }, text: '• 不碰金流與密碼：本站不提供下單、轉帳、入金，也不會要求您輸入銀行或券商密碼。' }),
         el('p', { style: { margin: 0 }, text: '• 非投資顧問：所有績效僅由您輸入的交易與報價計算，再平衡只提供金額試算，不推薦任何標的。' })
       )
     );
 
-    clearAndRender(main, prefCard, fxCard, catCard, dataCard, privacyCard);
+    clearAndRender(main, membersCard, prefCard, fxCard, catCard, dataCard, privacyCard);
   }
 
   function swapCatOrder(a, b) {
@@ -3773,7 +4109,53 @@
     if (authLoading) {
       titleEl.textContent = '雲端資料載入中';
       clearAndRender(topActions);
-      clearAndRender(main, el('div', { class: 'empty-state' }, el('p', { text: '正在載入此 Google 帳戶的資料，請稍候。' })));
+      clearAndRender(main, el('div', { class: 'empty-state' }, el('p', { text: '正在載入 Google 帳號可存取的工作區，請稍候。' })));
+      return;
+    }
+
+    if (!currentUser) {
+      titleEl.textContent = '登入後使用';
+      clearAndRender(topActions);
+      clearAndRender(main, el('section', { class: 'card empty-state' },
+        el('h2', { text: '請先使用 Google 帳號登入' }),
+        el('p', { text: '帳本資料只存放在 Firestore 工作區；未登入時不會建立或儲存本機帳本資料。' })
+      ));
+      return;
+    }
+
+    if (!currentUser.emailVerified) {
+      titleEl.textContent = '需要已驗證 email';
+      clearAndRender(topActions);
+      clearAndRender(main, el('section', { class: 'card empty-state' },
+        el('h2', { text: '此 Google 帳號的 email 尚未驗證' }),
+        el('p', { text: '請改用已驗證 email 的 Google 帳號登入，才能查詢或建立工作區。' })
+      ));
+      return;
+    }
+
+    if (!cloudReady) {
+      titleEl.textContent = activeWorkspace ? '工作區無法載入' : '選擇財務工作區';
+      clearAndRender(topActions);
+      const actions = [];
+      if (workspaceLoadError) {
+        actions.push(el('p', { class: 'text-sm text-muted', text: `載入失敗：${workspaceLoadError.message || 'Firebase 連線錯誤'}` }));
+        actions.push(el('button', {
+          type: 'button',
+          class: 'btn btn-primary',
+          onClick: () => activeWorkspace
+            ? activateWorkspace(activeWorkspace)
+            : activateFirebaseUser(currentUser)
+        }, '重試載入'));
+      } else if (workspaces.length === 0) {
+        actions.push(el('h2', { text: '目前沒有可存取的工作區' }));
+        actions.push(el('p', { text: '請建立新工作區，或請擁有者將你的已驗證 Google email 加入成員名單。' }));
+      } else {
+        actions.push(el('h2', { text: '請從上方選擇工作區' }));
+      }
+      if (workspaces.length === 0 && !workspaceLoadError) {
+        actions.push(el('button', { type: 'button', class: 'btn btn-primary', onClick: openCreateWorkspaceModal }, '建立工作區'));
+      }
+      clearAndRender(main, el('section', { class: 'card empty-state' }, ...actions));
       return;
     }
 
@@ -3827,9 +4209,9 @@
     try {
       initializeFirebase();
     } catch (error) {
-      console.error('Firebase 初始化失敗，將維持本機模式。', error);
+      console.error('Firebase 初始化失敗。', error);
       updateAuthControls();
-      showToast('Firebase 尚未載入；目前資料僅儲存在本機。');
+      showToast('Firebase 尚未載入；請稍後重新整理，登入後才能使用帳本。');
     }
 
     renderCurrentRoute();
