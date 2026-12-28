@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#0f766e">
+  <meta name="description" content="WealthNote 個人資產與財務管理系統 — 免費、無廣告、隱私優先，資料僅存於本機瀏覽器。">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self';">
+  <title>WealthNote｜個人資產與財務管理系統</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">跳至主要內容</a>
+
+  <div class="app-shell">
+    <!-- 桌機左側欄導覽 -->
+    <aside class="sidebar" aria-label="主導覽選單">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">W</span>
+        <div class="brand-text">
+          <span class="brand-name">WealthNote</span>
+          <span class="brand-sub">個人資產管理</span>
+        </div>
+      </div>
+
+      <nav class="side-nav" id="side-nav">
+        <a href="#/" data-route="/" class="nav-item">
+          <span class="nav-icon" aria-hidden="true">⌂</span>
+          <span>首頁總覽</span>
+        </a>
+        <a href="#/transactions" data-route="/transactions" class="nav-item">
+          <span class="nav-icon" aria-hidden="true">☰</span>
+          <span>記帳明細</span>
+        </a>
+        <a href="#/accounts" data-route="/accounts" class="nav-item">
+          <span class="nav-icon" aria-hidden="true">▤</span>
+          <span>帳戶資產</span>
+        </a>
+        <a href="#/allocation" data-route="/allocation" class="nav-item">
+          <span class="nav-icon" aria-hidden="true">◐</span>
+          <span>資產配置</span>
+        </a>
+        <a href="#/portfolio" data-route="/portfolio" class="nav-item">
+          <span class="nav-icon" aria-hidden="true">↗</span>
+          <span>投資績效</span>
+        </a>
+        <a href="#/settings" data-route="/settings" class="nav-item">
+          <span class="nav-icon" aria-hidden="true">⚙</span>
+          <span>設定與備份</span>
+        </a>
+      </nav>
+
+      <div class="sidebar-footer">
+        <p class="privacy-badge">本機儲存 · 無廣告 · 不上傳</p>
+      </div>
+    </aside>
+
+    <!-- 主內容區 -->
+    <div class="content-wrap">
+      <header class="topbar">
+        <div class="topbar-title-group">
+          <h1 id="page-title" class="page-title">首頁總覽</h1>
+          <span id="demo-badge" class="demo-badge hidden">示範資料</span>
+        </div>
+        <div class="topbar-actions" id="topbar-actions"></div>
+      </header>
+
+      <main id="main-content" class="main-content" tabindex="-1"></main>
+
+      <footer class="site-footer">
+        <p><strong>隱私與防詐騙提醒：</strong>本站為純靜態個人工具，所有資料僅儲存於您的瀏覽器本機（localStorage），不會上傳至任何伺服器、無廣告與追蹤程式。本站不提供下單、轉帳、金流或投資建議，也不會索取銀行／券商密碼或主動聯繫要求匯款。</p>
+      </footer>
+    </div>
+  </div>
+
+  <!-- 手機版底部導覽列 -->
+  <nav class="bottom-nav" id="bottom-nav" aria-label="手機版導覽選單">
+    <a href="#/" data-route="/" class="bottom-nav-item">
+      <span class="nav-icon" aria-hidden="true">⌂</span>
+      <span class="nav-label">首頁</span>
+    </a>
+    <a href="#/transactions" data-route="/transactions" class="bottom-nav-item">
+      <span class="nav-icon" aria-hidden="true">☰</span>
+      <span class="nav-label">記帳</span>
+    </a>
+    <a href="#/accounts" data-route="/accounts" class="bottom-nav-item">
+      <span class="nav-icon" aria-hidden="true">▤</span>
+      <span class="nav-label">資產</span>
+    </a>
+    <a href="#/portfolio" data-route="/portfolio" class="bottom-nav-item">
+      <span class="nav-icon" aria-hidden="true">↗</span>
+      <span class="nav-label">投資</span>
+    </a>
+    <button type="button" id="more-menu-btn" class="bottom-nav-item" aria-haspopup="dialog" aria-controls="more-sheet">
+      <span class="nav-icon" aria-hidden="true">⋯</span>
+      <span class="nav-label">更多</span>
+    </button>
+  </nav>
+
+  <!-- 全域常駐快速記帳按鈕 -->
+  <button type="button" id="fab-add-tx" class="fab" aria-label="快速記帳" title="快速記帳">
+    <span aria-hidden="true">＋</span>
+  </button>
+
+  <!-- 共用彈窗 / 底部抽屜容器 -->
+  <div id="modal-root" class="modal-root hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-backdrop" id="modal-backdrop"></div>
+    <div class="modal-panel" id="modal-panel">
+      <div class="modal-header">
+        <h2 id="modal-title" class="modal-title"></h2>
+        <button type="button" id="modal-close" class="icon-btn" aria-label="關閉視窗">✕</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- 手機「更多」選單 -->
+  <div id="more-sheet" class="modal-root hidden" role="dialog" aria-modal="true" aria-labelledby="more-sheet-title">
+    <div class="modal-backdrop" id="more-backdrop"></div>
+    <div class="modal-panel modal-sheet">
+      <div class="modal-header">
+        <h2 id="more-sheet-title" class="modal-title">更多功能</h2>
+        <button type="button" id="more-close" class="icon-btn" aria-label="關閉選單">✕</button>
+      </div>
+      <div class="more-menu-list">
+        <a href="#/allocation" class="more-menu-item" data-more-link>
+          <span aria-hidden="true">◐</span>
+          <div>
+            <strong>資產配置</strong>
+            <small>實際比例、目標偏離與再平衡金額</small>
+          </div>
+        </a>
+        <a href="#/settings" class="more-menu-item" data-more-link>
+          <span aria-hidden="true">⚙</span>
+          <div>
+            <strong>設定與備份</strong>
+            <small>分類、匯率、主題、匯出與清除資料</small>
+          </div>
+        </a>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast 通知 -->
+  <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
